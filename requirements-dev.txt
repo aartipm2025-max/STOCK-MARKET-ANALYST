@@ -1,0 +1,6 @@
+# Development and test tools (not needed to run the app)
+-r requirements.txt
+pytest>=9.0
+# Used only to take the docs/screenshots images. It drives an installed Chrome
+# (channel="chrome"); without Chrome, run: python -m playwright install chromium
+playwright>=1.50
