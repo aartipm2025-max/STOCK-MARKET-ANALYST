@@ -19,7 +19,7 @@ async def lifespan(app: FastAPI):
     yield
     graph = None
 
-app = FastAPI(title="Multi-Agent Market Analyst API", lifespan=lifespan)
+app = FastAPI(title="Stock Tip Second Opinion API (educational, not investment advice)", lifespan=lifespan)
 
 class QueryRequest(BaseModel):
     query: str
@@ -73,7 +73,8 @@ async def analyze_query(req: QueryRequest):
             "portfolio_data": {},
             "final_analysis": "",
             "aggregated_data": [],
-            "error": ""
+            "error": "",
+            "advice_refused": False,
         }
         
         result_state = graph.invoke(initial_state)
@@ -84,7 +85,9 @@ async def analyze_query(req: QueryRequest):
         agg_data = result_state.get("aggregated_data", [])
 
         # 2. Post-Execution Cache Storage
-        if req.mode == "Single Stock" and tickers and is_valid_analysis(analysis, agg_data):
+        # Refused-advice queries are never cached (their report carries the refusal notice)
+        if (req.mode == "Single Stock" and tickers and not result_state.get("advice_refused")
+                and is_valid_analysis(analysis, agg_data)):
             save_to_cache(tickers[0], {
                 "analysis": analysis,
                 "aggregated_data": agg_data

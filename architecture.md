@@ -2,12 +2,12 @@
 
 ## 1. System Goal
 
-Build a multi-agent market analyst that gathers stock data, analyzes it using specialized agents, and produces a combined investment insight through an orchestrating master node.
+Build a multi-agent market analyst that gathers stock data, analyzes it using specialized agents, and produces a neutral, educational summary (facts, signals and where they disagree) through an orchestrating master node. It never gives investment advice.
 
 The system answers three major query categories:
 1. **Single stock analysis** – Example: "How is Reliance doing?"
 2. **Portfolio analysis** – Example: "How is my portfolio performing?"
-3. **Stock comparison & recommendation** – Example: "Tata Motors vs Mahindra & Mahindra — which is better?"
+3. **Stock comparison (side-by-side facts, no winner)** – Example: "Tata Motors vs Mahindra & Mahindra"
 
 ---
 
@@ -84,7 +84,7 @@ The **Master Node** decides:
 
 ## 5. Result Aggregation Layer
 
-The `Aggregator Node` merges raw JSON outputs from all specialized agents into a comprehensive LangChain prompt, converting data (e.g., "Score: 7.5, Technical Score: 8") into an LLM-generated cohesive investment summary for the user interface.
+The `Aggregator Node` merges raw JSON outputs from all specialized agents into deterministic neutral sections per stock (What the data shows, Signals, Where signals disagree, What to check yourself). An LLM may add a short plain-language summary; that text is checked by `utils/compliance.py` and dropped if it contains any rating, advice or prediction word. An advice guard in the master node refuses "should I buy / target price" style queries before any LLM call.
 
 ## 6. Development Build Plan (Phases)
 

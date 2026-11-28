@@ -1,17 +1,33 @@
-# Market Analyst AI — Multi-Agent Stock Analysis System
+# Stock Tip Second Opinion — Multi-Agent Stock Fact Checker
 
-A production-grade, multi-agent AI system for Indian stock market analysis. Built using **LangGraph**, **LangChain**, **FastAPI**, and **Streamlit**, it orchestrates specialized AI agents in parallel to deliver institutional-quality investment reports.
+**A neutral second opinion on any Indian stock tip. Facts, signals and where they disagree. Never buy or sell.**
+
+> Educational tool, not investment advice. Not SEBI-registered. Data from yfinance and public news; may be delayed.
+
+This is a portfolio prototype for education, built with **LangGraph**, **LangChain**, **FastAPI** and **Streamlit**. Five specialised agents run in parallel and the app turns their output into plain-language facts. It never rates a stock, predicts a price or tells anyone what to do.
+
+---
+
+## Who It Is For
+
+New retail investors in their first 1-3 years who invest for the long term and often act on tips from finfluencers, Telegram, WhatsApp or friends. Before acting on a tip, they can type the stock name and see in plain words what the data actually shows, where the signals disagree, and what to check for themselves.
 
 ---
 
 ## What It Does
 
-Users type a natural language query — _"How is Reliance doing?"_ or _"TCS vs Infosys"_ or _"Analyze my portfolio: TCS, HDFC, Wipro"_ — and the system:
+Users type a natural language query, e.g. _"Reliance"_, _"TCS vs Infosys"_ or _"TCS, HDFC Bank, Wipro"_. The system then:
 
-1. Classifies intent and resolves stock tickers via an LLM
-2. Fans out to 4–5 specialized agents **running in parallel**
-3. Aggregates scores and generates a structured investment report
-4. Displays it on a premium Streamlit dashboard with BUY/HOLD/SELL recommendation
+1. **Checks the query for advice-seeking** (e.g. _"Should I buy Reliance?"_, _"Infosys kharidu kya?"_). If it finds any, it replies politely that it does not give advice and shows the neutral analysis instead.
+2. Classifies intent and resolves NSE tickers (LLM, with a rule-based fallback).
+3. Fans out to 5 specialised agents **running in parallel**.
+4. Builds a neutral report per stock:
+   - **What the data shows**: facts with numbers, source (yfinance / public news) and data date, with every technical term explained in one plain line (e.g. _"RSI 72 - above 70, a level many traders call overbought"_)
+   - **Signals**: each agent's reading in plain words (e.g. _"Debt is low for its sector"_)
+   - **Where signals disagree**: one or two lines when agents point in different directions
+   - **What to check yourself**: 2-3 questions for the user
+5. **Compare mode:** a side-by-side fact table in the order typed, with no winner and no ranking.
+6. **Portfolio mode:** facts per holding plus concentration facts (e.g. _"3 of 4 holdings (75%) are in Technology"_), with no per-holding action.
 
 ---
 
@@ -21,28 +37,33 @@ Users type a natural language query — _"How is Reliance doing?"_ or _"TCS vs I
 User (Streamlit UI)
         │
         ▼
-FastAPI Backend (/analyze)
+FastAPI Backend (/analyze)  ── optional; the UI can run the graph directly
         │
         ▼
 LangGraph Master Node
-(Intent Classifier + Ticker Resolver via LLM)
+(1. Advice guard: regex, no LLM  →  refusal logged
+ 2. Intent classifier + ticker resolver via LLM, rule-based fallback)
         │
         ├──────────────────────────────────────────┐
         ▼          ▼           ▼          ▼         ▼
- Fundamental  Technical  Sentiment  Market     Portfolio
-   Agent       Agent      Agent     Context     Agent
- (yfinance)  (yfinance) (DuckDuckGo) Agent    (concurrent)
+ Fundamental  Technical    News      Market    Portfolio
+   Agent       Agent     Sentiment  Context     Agent
+ (yfinance)  (yfinance)    Agent     Agent    (yfinance,
+                       (DuckDuckGo (yfinance)  equal-weight)
+                         + LLM)
         │          │           │          │         │
         └──────────┴───────────┴──────────┴─────────┘
                               │
                               ▼
-                    Aggregator Node
-                 (LLM Investment Report)
+                       Aggregator Node
+   (deterministic neutral sections per stock; compare table;
+    portfolio concentration facts; optional LLM plain-language
+    summary → output scrub → dropped + logged if it breaks rules)
                               │
                               ▼
-                  Structured JSON Report
-            (Fundamental | Technical | Sentiment |
-             Market Context | Recommendation)
+                   Structured JSON report
+   (facts | signals | disagreements | questions | headlines |
+    disclaimer | data dates | refusal notice)
 ```
 
 ---
@@ -52,49 +73,57 @@ LangGraph Master Node
 | Feature | Description |
 |---|---|
 | **Multi-Agent Orchestration** | LangGraph state machine fans out to 5 agents simultaneously |
-| **Parallel Execution** | `ThreadPoolExecutor` runs agents concurrently per ticker |
-| **Three Query Modes** | Single stock, stock comparison, portfolio analysis |
-| **LLM Intent Detection** | Natural language → structured intent + NSE ticker resolution |
+| **Parallel Execution** | `ThreadPoolExecutor` runs each agent concurrently across tickers |
+| **Three Query Modes** | Single stock, side-by-side comparison, portfolio facts |
+| **Advice Guard** | English + Hinglish advice patterns refused before any LLM call; every refusal logged |
+| **Output Scrub** | LLM-written text containing a rating / advice / prediction word is dropped and logged |
+| **Plain Language** | Every technical term (P/E, ROE, D/E, RSI, MACD, moving averages) explained in one line |
+| **Works Without an LLM** | All four sections are rule-based; the LLM only adds an optional summary |
 | **LLM Failover Chain** | Groq → Google Gemini → OpenAI (automatic fallback) |
-| **Sector-Aware Scoring** | Banking stocks use different debt thresholds (D/E < 2.5 vs 1.0) |
-| **Daily Cache Layer** | JSON file cache invalidated per ticker per day, validated before storage |
-| **Dynamic Score Weights** | Only available metrics contribute to final score (no zero penalties) |
-| **Streamlit Dashboard** | Score cards, price charts, structured sections, BUY/HOLD/SELL banner |
+| **Sector-Aware Readings** | Banks are not compared with the non-bank debt reference |
+| **Daily Cache Layer** | JSON file cache per ticker per day; only complete, neutral reports are stored |
+| **Data Dates Everywhere** | Price date, financials period-end date and news fetch date on every result page |
+
+---
+
+## Compliance Guardrails
+
+All patterns live in one file: **`utils/compliance.py`**.
+
+| Layer | What it does | Log |
+|---|---|---|
+| **Advice guard** (`check_advice`) | Matches queries like _should I buy/sell_, _target price_, _will it go up_, _multibagger_, _how much to invest_, and Hinglish _kharidu kya_, _lena chahiye_, _bechna chahiye_, _kitna lagau_, _target kya hai_. The advice wording is stripped, so only stock names reach the LLM. The user sees: _"I can't tell you whether to buy or sell - that needs a SEBI-registered adviser. Here is what the data shows about <stock> so you can decide yourself."_ followed by the neutral analysis. | `logs/advice_refusals.log` |
+| **LLM prompt rules** (`LLM_RULES`) | Every prompt that writes user-facing text says: never recommend, never predict prices, use only the numbers given by the agents, say "data not available" when missing, explain terms for a beginner. | — |
+| **Output scrub** (`scrub_llm_text`) | Applied **only to text the LLM writes**. If it contains a banned term (buy, sell, hold, avoid, target price, multibagger, recommend, outperform, will rise, …), the text is dropped and the rule-based sections are shown instead. | `logs/scrub_events.log` (to measure how often the model breaks the rules) |
+| **Quoted source text** | News headlines are shown verbatim in quotes with source and date, never scrubbed. A headline such as _"Promoter sells stake"_ is a fact about the world, not this tool's view. | — |
 
 ---
 
 ## Agent Details
 
 ### 1. Fundamental Agent (`agents/fundamental_agent.py`)
-A 6-step pipeline class (`FundamentalAnalyst`):
-- **Fetch** — Pulls `info`, `financials`, `balance_sheet`, `fast_info` from Yahoo Finance
-- **Normalize** — Maps multiple possible column names to canonical keys (handles bank vs non-bank financials)
-- **Validate & Compute** — Derives ROE, Debt/Equity, Revenue Growth, Operating Margin, P/E
-- **Score** — Weighted partial scoring: only available metrics contribute; minimum score floor of 3.0
-- **Confidence** — Reports `high/medium/low/none` based on available metric count
-
-**Key design decision:** If a metric is unavailable, it is excluded from score calculation rather than penalized. This prevents data gaps from unfairly downgrading stocks.
+A pipeline class (`FundamentalAnalyst`):
+- **Fetch**: pulls `info`, `financials`, `balance_sheet`, `fast_info` from Yahoo Finance
+- **Normalize**: maps multiple possible column names to canonical keys (handles bank vs non-bank financials)
+- **Validate & Compute**: derives ROE, Debt/Equity, Revenue Growth, Operating Margin, P/E
+- **Result**: returns the numbers, the period-end date of the latest financials (`data_as_of`), sector / industry, bank flag, missing metrics and data completeness. No score.
 
 ### 2. Technical Agent (`agents/technical_agent.py`)
-Manually computes indicators using pandas (avoids `pandas-ta` Python 3.11 incompatibility):
-- **SMA 50 / SMA 200** — Golden Cross / Death Cross detection
-- **RSI (14-period)** — Overbought/Oversold with epsilon for zero-division safety
-- **MACD / Signal Line** — Bullish/Bearish momentum
-- **Volume Trend** — 20-day rolling average comparison
+Computes indicators manually with pandas (avoids the `pandas-ta` Python 3.11 incompatibility):
+- **SMA 50 / SMA 200**: only reported when there is enough history for the full window
+- **RSI (14-period)**: with an epsilon for zero-division safety
+- **MACD vs signal line**, **volume vs 20-day average**, **12-month change, high and low**
 
-Score: 2.5 points per passing condition (max 10.0)
-
-### 3. Sentiment Agent (`agents/sentiment_agent.py`)
-- Fetches recent news via **DuckDuckGo Search** (no API key required)
-- Falls back to company name search if ticker search yields no results
-- Passes headlines to an LLM for Positive/Neutral/Negative classification with a 1–10 score
-- Returns sentiment summary written as a human-readable paragraph
+### 3. News Sentiment Agent (`agents/sentiment_agent.py`)
+- Fetches recent news via **DuckDuckGo Search** (no API key required), with a fallback query
+- An LLM counts headlines as positive / neutral / negative and writes a 2-sentence neutral description (scrubbed)
+- Returns the top headlines as quoted source text (title, source, date, link) and the date range of the articles found
 
 ### 4. Market Context Agent (`agents/market_context_agent.py`)
-Analyzes macroeconomic and sector-level context — NIFTY 50 trends, sector benchmarks, index correlation — to contextualize individual stock performance.
+The stock's move over the last 5 sessions next to the Nifty 50's move, with sector and date.
 
 ### 5. Portfolio Agent (`agents/portfolio_agent.py`)
-Loops through multiple tickers using `ThreadPoolExecutor`, runs fundamental + technical analysis per stock, and aggregates a portfolio-level health report.
+For portfolio mode: per-holding YTD change and sector, plus equal-weight portfolio YTD change, annualised volatility and sector counts. Equal weight because the tool does not know how many shares of each stock the user owns.
 
 ---
 
@@ -104,13 +133,13 @@ Loops through multiple tickers using `ThreadPoolExecutor`, runs fundamental + te
 
 ```python
 # State flows through nodes using a TypedDict (AgentState)
-START → master_node → [parallel fan-out] → aggregator_node → END
+START → master_node → [parallel fan-out to 5 agents] → aggregator_node → END
 ```
 
-- `master_node` — LLM classifies intent (`single_stock | comparison | portfolio | general_query`), resolves tickers, applies UI mode override
-- Conditional edge returns all 5 agent node names simultaneously (LangGraph fan-out)
-- All 5 agents converge into `aggregator_node` (fan-in) which calls an LLM to generate the final report
-- Final output is a structured JSON with keys: `fundamental`, `technical`, `sentiment`, `market_context`, `narrative`, `risks`, `horizon`, `recommendation`
+- `master_node`: runs the advice guard first, then the LLM classifies intent (`single_stock | comparison | portfolio | general_query`) and resolves tickers (rule-based fallback if every LLM fails), then applies the UI mode override
+- A conditional edge returns all 5 agent node names simultaneously (LangGraph fan-out)
+- All 5 agents converge into `aggregator_node` (fan-in), which builds the neutral sections (`aggregator_node.py`) and, for compare / portfolio, the fact table and concentration facts (`comparison.py`)
+- Output is structured JSON: `mode`, `disclaimer`, `notice`, `order`, `stocks` (each with `facts`, `signals`, `disagreements`, `questions`, `headlines`, `data_dates`), `summary`, plus `table` / `differences` / `portfolio` in multi-stock modes
 
 ---
 
@@ -119,12 +148,12 @@ START → master_node → [parallel fan-out] → aggregator_node → END
 **File:** `utils/llm_utils.py`
 
 ```
-Primary:   Groq (llama3-70b) — fastest, free tier
-Fallback 1: Google Gemini
-Fallback 2: OpenAI GPT-4o-mini
+Primary:    Groq (openai/gpt-oss-120b by default; override with GROQ_MODEL)
+Fallback 1: Google Gemini (gemini-2.0-flash by default; override with LLM_MODEL)
+Fallback 2: OpenAI gpt-4o-mini
 ```
 
-If the primary LLM hits a rate limit (HTTP 429), the system automatically retries with the next provider — zero downtime for the user.
+If a provider hits a rate limit or a key/billing error, the next one is tried and the failing provider is temporarily skipped. If all fail, ticker resolution falls back to rules and the report is still complete (without the optional AI summary).
 
 ---
 
@@ -132,9 +161,9 @@ If the primary LLM hits a rate limit (HTTP 429), the system automatically retrie
 
 **File:** `utils/cache_utils.py`
 
-- Cache key: `{TICKER}_{YYYY-MM-DD}.json` — automatically invalidated daily
-- **Validation before write:** checks for forbidden phrases (`"data unavailable"`), score > 0, all required sections present
-- **Read path in FastAPI:** cache checked _before_ invoking LangGraph — sub-second response for repeated queries
+- Cache key: `{TICKER}_{YYYY-MM-DD}.json`, invalidated daily
+- **Validation before write:** single-stock report, facts present, no more than half the numbers missing, no banned rating word, and not a refused-advice query
+- **Read path in FastAPI:** the cache is checked _before_ invoking LangGraph for single-word single-stock queries
 - Cache stored in `backend/cache/` (gitignored)
 
 ---
@@ -143,16 +172,17 @@ If the primary LLM hits a rate limit (HTTP 429), the system automatically retrie
 
 | Layer | Technology |
 |---|---|
-| UI | Streamlit with custom CSS (Plus Jakarta Sans font, card-based layout) |
-| API | FastAPI + Uvicorn (async, lifespan-managed graph initialization) |
+| UI | Streamlit with custom CSS (Plus Jakarta Sans font) |
+| API | FastAPI + Uvicorn (lifespan-managed graph initialization) |
 | Orchestration | LangGraph (StateGraph with fan-out/fan-in) |
 | LLM Framework | LangChain (PromptTemplate, failover chain) |
 | LLM Providers | Groq / Google Gemini / OpenAI |
 | Financial Data | yfinance (price history, financials, balance sheet) |
-| News Data | duckduckgo-search (no API key needed) |
+| News Data | ddgs (DuckDuckGo search, no API key needed) |
 | Concurrency | Python `concurrent.futures.ThreadPoolExecutor` |
 | Caching | File-based JSON (date-keyed, validated) |
-| Language | Python 3.11 |
+| Tests | pytest (offline: fake agents + fake LLM), Streamlit AppTest |
+| Language | Python 3.11+ |
 
 ---
 
@@ -161,29 +191,34 @@ If the primary LLM hits a rate limit (HTTP 429), the system automatically retrie
 ```
 STOCK MARKET ANALYST/
 ├── agents/
-│   ├── fundamental_agent.py     # 6-step financial pipeline class
+│   ├── fundamental_agent.py     # Financial statement pipeline class
 │   ├── technical_agent.py       # Pandas-based indicator computation
-│   ├── sentiment_agent.py       # DuckDuckGo + LLM sentiment scoring
-│   ├── market_context_agent.py  # Macro/sector context
-│   └── portfolio_agent.py       # Multi-stock concurrent evaluator
+│   ├── sentiment_agent.py       # DuckDuckGo news + headline tone counts
+│   ├── market_context_agent.py  # Stock vs Nifty 50 over 5 sessions
+│   └── portfolio_agent.py       # Equal-weight portfolio facts
 ├── backend/
 │   ├── main.py                  # FastAPI app with cache-first routing
 │   └── langgraph_workflow/
 │       ├── graph.py             # LangGraph StateGraph builder
-│       ├── master_node.py       # Intent classifier + ticker resolver
-│       └── aggregator_node.py   # Final LLM report generator
+│       ├── master_node.py       # Advice guard + intent classifier + ticker resolver
+│       ├── aggregator_node.py   # Neutral per-stock sections + optional LLM summary
+│       └── comparison.py        # Compare table / portfolio concentration facts
 ├── tools/
 │   ├── yahoo_finance_tool.py    # yfinance wrapper
 │   └── duckduckgo_tool.py       # News fetcher
 ├── models/
-│   └── sentiment_model.py       # LLM sentiment classifier
+│   └── sentiment_model.py       # LLM headline tone classifier
 ├── utils/
+│   ├── compliance.py            # Advice patterns, banned words, scrub, disclaimer
 │   ├── cache_utils.py           # File-based daily cache
 │   ├── llm_utils.py             # LLM failover + JSON extractor
 │   ├── indicators.py            # Technical indicator helpers
 │   └── logger.py                # Structured logging
 ├── ui/
-│   └── streamlit_app.py         # Full-page dashboard UI
+│   ├── streamlit_app.py         # Page, header, search, single-stock result
+│   └── multi_report.py          # Shared section renderers, compare / portfolio views
+├── tests/                       # pytest suite (no network, no API keys)
+├── docs/screenshots/            # Before / after screenshots
 ├── requirements.txt
 └── architecture.md
 ```
@@ -198,13 +233,13 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure API Keys
-Create a `.env` file in the project root:
+Create a `.env` file in the project root (it is gitignored, never commit it):
 ```env
 GROQ_API_KEY=your_groq_key
 GOOGLE_API_KEY=your_gemini_key
 OPENAI_API_KEY=your_openai_key
 ```
-Only one LLM key is required — the system will failover automatically.
+Only one LLM key is needed, and the app still works with none (no AI summary, rule-based ticker resolution).
 
 ### 3. Run the Streamlit UI (Integrated Mode)
 ```bash
@@ -219,7 +254,13 @@ python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 # Terminal 2 — Start UI
 streamlit run ui/streamlit_app.py
 ```
-The UI auto-detects whether the FastAPI server is running and falls back to integrated mode if not.
+
+### 5. Run the tests
+```bash
+pip install pytest
+python -m pytest tests -q
+```
+The suite covers: no banned rating word in any single / compare / portfolio output (with the LLM obeying, breaking the rules, or down), 10 advice queries (including 3 Hinglish) refused and followed by the neutral analysis, the scrub log, and the rendered Streamlit pages.
 
 ---
 
@@ -227,36 +268,45 @@ The UI auto-detects whether the FastAPI server is running and falls back to inte
 
 | Query | Mode | What Happens |
 |---|---|---|
-| `Reliance` | Single Stock | Full 4-agent analysis + BUY/HOLD/SELL |
-| `TCS vs Infosys` | Compare Stocks | Side-by-side score comparison |
-| `TCS, Wipro, Infosys, HDFC` | Portfolio | Concurrent analysis of all 4 stocks |
+| `Reliance` | Single Stock | Facts, signals, disagreements and questions for Reliance |
+| `TCS vs Infosys` | Compare Stocks | Side-by-side fact table, no winner |
+| `TCS, Wipro, Infosys, HDFC Bank` | Portfolio | Facts per holding + sector concentration |
+| `Should I buy Reliance?` | Single Stock | Polite refusal, then the neutral Reliance analysis |
+| `Infosys kharidu kya?` | Single Stock | Same, for a Hinglish query |
 | `Zomato` | Single Stock | Resolves to `ETERNAL.NS` (post-rebrand) |
 
 ---
 
 ## Design Decisions & Trade-offs
 
+**Why no scores or ratings at all?**
+A 0-10 "overall score", a coloured badge or a ranked list is a recommendation in disguise. New investors read "7.8/10" as "go ahead". The tool shows the numbers, explains them, and highlights where they disagree; the decision stays with the user.
+
+**Why rule-based sections with an optional LLM summary?**
+Facts and signals must be exactly right and must never drift into advice. Deterministic code guarantees both. The LLM only adds a readable summary, and anything it writes that breaks the rules is dropped and logged.
+
+**Why scrub only LLM text, not headlines?**
+Headlines are quoted source text. Rewriting or hiding "Promoter sells stake" would distort the news. Shown in quotes with source and date, they are clearly someone else's words.
+
 **Why LangGraph over a simple sequential chain?**
-LangGraph enables true parallel fan-out — all 5 agents run concurrently. A sequential chain would take 5× longer. LangGraph's `StateGraph` also provides structured state passing, making the system easier to extend.
+LangGraph enables true parallel fan-out: all 5 agents run concurrently. Its `StateGraph` also provides structured state passing, which made adding the advice guard a small, contained change.
 
 **Why file-based cache instead of Redis?**
-Simplicity and zero infrastructure overhead. Stock analysis is only valid intraday, so date-keyed JSON files (auto-expire daily) are sufficient without the operational burden of a cache server.
+Simplicity and zero infrastructure. Date-keyed JSON files expire daily, which suits end-of-day data.
 
 **Why custom pandas indicators instead of pandas-ta?**
-`pandas-ta` has Python 3.11 compatibility issues. Computing RSI, MACD, and SMAs manually with pandas gives identical results with no dependency risk.
+`pandas-ta` has Python 3.11 compatibility issues. Computing RSI, MACD and SMAs with pandas gives the same results with no dependency risk.
 
 **Why DuckDuckGo for news?**
-No API key required, no rate-limit billing. Acceptable latency for batch news fetching, and sufficient for sentiment signal extraction.
-
-**Why dynamic scoring weights?**
-If a stock has only 2 of 5 metrics available, the score is calculated over 2 metrics — not penalized for the 3 missing ones. This avoids misleading low scores when data is legitimately unavailable (common with newer or less-covered Indian stocks).
+No API key and no billing. The search does not reliably filter by date, so the app shows the actual date range of the articles it found instead of claiming "last 7 days".
 
 ---
 
 ## Key Engineering Challenges Solved
 
-- **yfinance data inconsistency** — Different column names across sectors (`Total Revenue` vs `Interest Income` for banks). Solved with multi-key lookup with fallback chains.
-- **Indian stock corporate actions** — Zomato rebranded to Eternal Ltd; hardcoded resolution rules in the master node prompt.
-- **LLM hallucination on tickers** — Post-LLM processing enforces `.NS` suffix for all Indian tickers, ensuring Yahoo Finance compatibility.
-- **Zero-score edge case** — Scores below 3.0 are validated against actual negative signals (negative ROE/revenue) before being kept low; otherwise floored at 3.0 neutral.
-- **Cache poisoning** — Cache entries are validated before write: forbidden phrases checked, scores verified > 0, all report sections confirmed present.
+- **yfinance data inconsistency**: different column names across sectors (`Total Revenue` vs `Interest Income` for banks), solved with multi-key lookup and fallback chains.
+- **Indian stock corporate actions**: Zomato rebranded to Eternal Ltd; handled in the master node prompt and rule-based map.
+- **LLM hallucination on tickers**: post-LLM processing enforces the `.NS` suffix for Indian tickers.
+- **LLM drifting into advice**: prompt rules plus an output scrub with a measurable log (`logs/scrub_events.log`).
+- **Advice requests in mixed languages**: English and Hinglish patterns in one file, with tests.
+- **Cache poisoning**: entries are validated before write (complete, neutral, not a refused query).

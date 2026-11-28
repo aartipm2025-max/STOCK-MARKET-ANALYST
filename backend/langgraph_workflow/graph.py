@@ -27,6 +27,7 @@ class AgentState(TypedDict):
     final_analysis: str
     aggregated_data: List[Dict[str, Any]]
     error: str
+    advice_refused: bool
 
 from concurrent.futures import ThreadPoolExecutor
 

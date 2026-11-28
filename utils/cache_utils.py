@@ -2,6 +2,7 @@ import os
 import json
 from datetime import datetime
 from utils.logger import get_logger
+from utils.compliance import scan_output
 
 logger = get_logger("cache_utils")
 
@@ -16,45 +17,27 @@ def get_cache_key(ticker: str) -> str:
     return f"{ticker.upper()}_{date_str}.json"
 
 def is_valid_analysis(analysis_data: str, aggregated_data: list) -> bool:
-    """Validates if the analysis is complete and high-quality."""
+    """Only cache complete, neutral single-stock reports.
+
+    Rejects: refused-advice reports (they carry a notice), reports with no facts,
+    reports where most numbers are missing, and anything containing a banned rating word.
+    """
     try:
         report = json.loads(analysis_data)
-        
-        # 1. Basic Structure Checks
-        if not report.get("recommendation") or not any(k in report for k in ["fundamental", "technical", "sentiment"]):
+        if report.get("mode") != "single" or report.get("notice") or not aggregated_data:
             return False
-            
-        # 2. Score Validation from aggregated_data
-        if not aggregated_data:
+        stocks = report.get("stocks") or {}
+        if not stocks:
             return False
-            
-        target = aggregated_data[0]
-        scores = {
-            "fundamental": target.get("f_score", 0),
-            "technical": target.get("t_score", 0),
-            "sentiment": target.get("s_score", 0),
-            "context": target.get("m_score", 0)
-        }
-        
-        # Fundamental Score must be > 0
-        if scores["fundamental"] <= 0:
+        for s in stocks.values():
+            facts = s.get("facts") or []
+            if not facts:
+                return False
+            missing = sum(1 for f in facts if f.get("value") == "data not available")
+            if missing > len(facts) / 2:
+                return False
+        if scan_output(report):
             return False
-            
-        # 3. Content Validation (No "unavailable" placeholders)
-        forbidden_phrases = ["data unavailable", "analysis unavailable", "unable to retrieve data"]
-        report_text = json.dumps(report).lower()
-        
-        if any(phrase in report_text for phrase in forbidden_phrases):
-            return False
-            
-        # 4. Confidence level check
-        # Usually stored in recommendation text or aggregated data
-        conf = target.get("confidence_level", 0)
-        if conf == 0:
-            # Check if it exists as string in recommendation text
-            if "Confidence Level: N/A" in report.get("recommendation", ""):
-                 return False
-                 
         return True
     except Exception as e:
         logger.error(f"Cache validation error: {e}")
@@ -67,7 +50,7 @@ def get_from_cache(ticker: str):
     
     if os.path.exists(path):
         try:
-            with open(path, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 logger.info(f"Cache hit for {ticker}")
                 return data
@@ -81,8 +64,8 @@ def save_to_cache(ticker: str, result_data: dict):
     path = os.path.join(CACHE_DIR, key)
     
     try:
-        with open(path, "w") as f:
-            json.dump(result_data, f, indent=4)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(result_data, f, indent=4, ensure_ascii=False)
         logger.info(f"Cached results for {ticker}")
     except Exception as e:
         logger.error(f"Error saving cache for {ticker}: {e}")
