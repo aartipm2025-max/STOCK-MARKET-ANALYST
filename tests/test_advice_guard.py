@@ -38,7 +38,10 @@ def test_advice_query_refused_then_neutral_analysis(run_graph, fake_llm, log_dir
     # 2. then the neutral analysis of that stock
     assert report["order"] == [ticker]
     s = report["stocks"][ticker]
-    assert s["facts"] and s["signals"] and s["questions"]
+    if s["universe"] == "nifty100":
+        assert s["facts"] and s["signals"] and s["questions"]
+    else:  # outside the Nifty 100 (Suzlon in the test data): NSE checks only
+        assert s["universe"] == "nse_other" and s["checks"]["flags"]
     assert scan_output(report) == []
 
     # 3. logged

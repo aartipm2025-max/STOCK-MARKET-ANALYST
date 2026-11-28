@@ -5,6 +5,9 @@ from langchain_core.prompts import PromptTemplate
 from utils.logger import get_logger
 from utils.llm_utils import invoke_with_failover, extract_json
 from utils.compliance import check_advice, strip_advice_words
+from utils.privacy import redact_pii
+from utils import nse_data
+from backend.langgraph_workflow.tip_check import extract_claims
 
 logger = get_logger("master_node")
 
@@ -43,6 +46,12 @@ _STOPWORDS = {
     "PE", "P/E", "EPS", "ROE", "ROCE", "IPO", "ETF", "NAV", "RSI", "MACD", "SMA", "EMA", "SIP",
     "GDP", "RBI", "SEBI", "FII", "DII", "AI", "NIFTY", "SENSEX", "USA", "US", "EV", "CAGR",
     "TARGET", "PRICE", "MULTIBAGGER", "INVEST", "WILL", "GO", "UP", "DOWN", "KYA", "HAI",
+    # words common in pasted tips
+    "SURE", "SHOT", "NOW", "JACKPOT", "OPERATOR", "INSIDER", "GUARANTEED", "LAST", "CHANCE", "BEFORE",
+    "TODAY", "TOMORROW", "RS", "INR", "SL", "TGT", "CMP", "ENTRY", "EXIT", "BOOK", "PROFIT", "RETURN",
+    "RETURNS", "DAYS", "WEEK", "WEEKS", "MONTH", "MONTHS", "PAKKA", "JALDI", "LO", "LE", "LENA", "ALERT",
+    "BIG", "NEWS", "UPPER", "CIRCUIT", "FAST", "HURRY", "ONLY", "FREE", "VIP", "CALL", "TIP", "TIPS",
+    "LINK", "REMOVED", "PHONE", "HANDLE", "EMAIL", "JOIN", "GROUP", "CHANNEL", "TELEGRAM", "WHATSAPP",
 }
 
 
@@ -157,8 +166,15 @@ Output Format (STRICT JSON ONLY, NO PREAMBLE):
 
 def master_node_func(state: dict) -> dict:
     """Master node logic to process initial query and routing."""
-    query = state.get("query", "")
     mode = state.get("mode", "Single Stock")
+    # Privacy first: phone numbers, links, @handles and emails are removed before the LLM,
+    # any log, or the state. The raw text is replaced in the state and never stored.
+    query, pii = redact_pii(state.get("query", ""))
+    if any(pii.values()):
+        logger.info(f"Removed personal details from input: {pii}")
+
+    if mode == "Tip Check":
+        return tip_check_entry(query)
 
     # Advice guard runs BEFORE any LLM call. Advice queries are refused politely and
     # only the stock names (advice wording stripped) go on to ticker resolution.
@@ -186,9 +202,43 @@ def master_node_func(state: dict) -> dict:
     logger.info(f"Final resolved intent after UI mode override: {intent}")
         
     return {
+        "query": query,  # redacted
         "intent": intent,
         "tickers": tickers,
+        "universe": {t: nse_data.universe_of(t) for t in tickers},
         "error": parsed.get("error", ""),
         "advice_refused": advice_refused,
+    }
+
+
+def _resolve_tip_ticker(tip: str, stock_name):
+    """One NSE ticker for a tip. Rule-based first (no LLM, validated against NSE lists), then the LLM resolver."""
+    for text in [t for t in (stock_name, tip) if t]:
+        for t in rule_based_parse(text)["tickers"]:
+            if nse_data.universe_of(t) != "not_found":
+                return t, None
+    if stock_name:
+        upper = re.sub(r"[^A-Za-z0-9&-]", "", stock_name).upper()
+        if upper and nse_data.universe_of(upper + ".NS") != "not_found":
+            return upper + ".NS", None
+    parsed = parse_query_and_intent(stock_name or tip)
+    tickers = parsed.get("tickers") or []
+    return (tickers[0] if tickers else None), parsed.get("error")
+
+
+def tip_check_entry(tip: str) -> dict:
+    """Tip Check mode: no advice refusal (tips naturally say 'buy now'); the output stays neutral.
+    Extract claims from the redacted tip, then resolve the one stock it is about."""
+    claims = extract_claims(tip)
+    ticker, err = _resolve_tip_ticker(tip, claims.get("stock_name"))
+    logger.info(f"Tip Check: claims via {claims['method']}, ticker={ticker}")
+    return {
+        "query": tip,  # redacted
+        "intent": "tip_check" if ticker else "tip_no_stock",
+        "tickers": [ticker] if ticker else [],
+        "universe": {ticker: nse_data.universe_of(ticker)} if ticker else {},
+        "tip_claims": claims,
+        "error": err or "",
+        "advice_refused": False,
     }
 

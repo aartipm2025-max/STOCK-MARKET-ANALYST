@@ -21,8 +21,8 @@ except:
     pass
 
 from backend.langgraph_workflow.graph import build_graph
-from ui.multi_report import (render_disclaimer, render_multi_report, render_notice,
-                             render_stock_sections, render_summary)
+from ui.multi_report import (render_any_stock, render_disclaimer, render_multi_report, render_notice,
+                             render_summary, render_tip_report)
 from utils.compliance import DISCLAIMER
 
 # ── Page Config ────────────────────────────────────────────────────────────────
@@ -109,10 +109,14 @@ with st.sidebar:
     st.markdown("### Navigation")
     analysis_mode = st.radio(
         "Select Mode",
-        ["Single Stock", "Compare Stocks", "Portfolio"],
-        index=0
+        ["Tip Check", "Single Stock", "Compare Stocks", "Portfolio"],
+        index=0,
+        captions=["Paste a tip you received", "One stock", "Two or more stocks", "Your holdings"],
     )
     st.markdown("---")
+    st.markdown("### Stocks covered")
+    st.caption("Full analysis for the Nifty 100 (the 100 largest NSE companies). Other NSE stocks get NSE "
+               "surveillance and trading checks only.")
     st.markdown("### Try a stock")
     st.markdown("- **Reliance**\n- **TCS**\n- **Infosys**\n- **HDFC Bank**\n- **Eternal (Zomato)**")
     st.markdown("---")
@@ -220,12 +224,14 @@ if st.session_state.results:
         st.caption(report["disclaimer"])
     else:
         stocks = [report["stocks"][t] for t in report.get("order", []) if t in report.get("stocks", {})]
-        if mode == "portfolio":
+        if mode == "tip_check":
+            title, subtitle = "Tip Check: " + stocks[0]["name"], f"{stocks[0]['ticker']} · what the tip claims vs what the data shows"
+        elif mode == "portfolio":
             title, subtitle = "Portfolio facts", f"{len(stocks)} holdings: " + ", ".join(s["ticker"].replace(".NS", "") for s in stocks)
         elif mode == "comparison":
             title, subtitle = " vs ".join(s["ticker"].replace(".NS", "") for s in stocks), "Side-by-side facts, no ranking"
         else:
-            title, subtitle = stocks[0]["name"], f"{stocks[0]['ticker']} · {stocks[0]['sector']}"
+            title, subtitle = stocks[0]["name"], f"{stocks[0]['ticker']} · {stocks[0].get('sector', 'Unknown')}"
 
         st.markdown(f"""
             <div style='text-align: center; margin-bottom: 1.2rem;'>
@@ -240,11 +246,13 @@ if st.session_state.results:
         render_notice(report)
         render_disclaimer(report, stocks)
 
-        if mode in ("comparison", "portfolio"):
+        if mode == "tip_check":
+            render_tip_report(report)
+        elif mode in ("comparison", "portfolio"):
             render_multi_report(report)
         else:
             render_summary(report.get("summary"))
-            render_stock_sections(stocks[0])
+            render_any_stock(stocks[0])
 
         st.divider()
         st.caption(report["disclaimer"])
@@ -252,7 +260,7 @@ if st.session_state.results:
 else:
     st.markdown("""
     <div style='text-align: center;'>
-        <p style='color: #64748b; font-size: 1.1rem; margin-bottom: 2rem;'>Which stock were you tipped about?</p>
+        <p style='color: #64748b; font-size: 1.1rem; margin-bottom: 2rem;'>Got a stock tip? Check it against the data before you act.</p>
     </div>
     """, unsafe_allow_html=True)
     
@@ -267,19 +275,32 @@ else:
         elif analysis_mode == "Portfolio":
             placeholder_text = "e.g. TCS, Infosys, Wipro, Reliance"
             
-        user_query = st.text_input("Stock name or tip", key="main_input", placeholder=placeholder_text, label_visibility="collapsed")
+        if analysis_mode == "Tip Check":
+            user_query = st.text_area(
+                "Paste the tip you received", key="tip_input", height=140,
+                placeholder=("Paste the tip you received (or just a stock name), e.g. "
+                             "'XYZ sure shot! 40% upside in 2 weeks, target 500. Buy before Monday!'"))
+            st.caption("Phone numbers, links, @handles and emails are removed before anything else happens. "
+                       "The tip itself is never stored.")
+        else:
+            user_query = st.text_input("Stock name", key="main_input", placeholder=placeholder_text,
+                                       label_visibility="collapsed")
         st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
         # Center the button within this column
         b_c1, b_c2, b_c3 = st.columns([1, 1, 1])
         with b_c2:
-            submit_btn = st.button("Show me the facts", width="stretch")
+            submit_btn = st.button("Check this tip" if analysis_mode == "Tip Check" else "Show me the facts",
+                                   width="stretch")
 
 # ── Metrics Bar ──────────────────────────────────────────────────────────────
 
 if submit_btn and user_query:
     st.session_state.results = None
-    with st.spinner("Five agents are gathering the facts..."):
+    with st.spinner("Five agents are gathering the facts, then a supervisor checks their work..."):
         st.session_state.results = call_market_api(user_query, mode=analysis_mode, force_integrated=use_integrated)
+        # Do not keep the raw tip in the session once it has been checked
+        st.session_state.pop("tip_input", None)
+        user_query = None
         st.rerun()
 
 st.markdown('</div>', unsafe_allow_html=True) # End Global Container

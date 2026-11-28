@@ -4,6 +4,8 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 
+from utils.data_quality import check_price_sanity
+
 
 def analyze_portfolio(tickers: list) -> dict:
     """Portfolio Agent: equal-weight portfolio facts (YTD return, volatility, sector counts). No advice."""
@@ -16,7 +18,9 @@ def analyze_portfolio(tickers: list) -> dict:
         for ticker in tickers:
             stock = yf.Ticker(ticker)
             hist = stock.history(period="1y")
-            if hist.empty: continue
+            # Data-quality sanity: skip holdings whose prices are missing, zero or negative
+            if hist.empty or not check_price_sanity(hist['Close'].tolist(), None, ticker=ticker)["ok"]:
+                continue
             as_of = hist.index[-1].strftime("%d %B %Y")
 
             # YTD Return

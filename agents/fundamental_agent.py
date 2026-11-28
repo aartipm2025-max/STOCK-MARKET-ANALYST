@@ -2,6 +2,7 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 from utils.logger import get_logger
+from utils.data_quality import clean_ratios
 
 logger = get_logger("fundamental_agent")
 
@@ -31,6 +32,7 @@ class FundamentalAnalyst:
         self.validation_log = []
         self.available_metrics_count = 0
         self.missing_metrics = []
+        self.ratio_problems = []
 
     def fetch_data(self):
         """Step 1: Fetch raw data with independent try-except blocks."""
@@ -179,6 +181,9 @@ class FundamentalAnalyst:
         # 5. PE Ratio
         c["pe_ratio"] = _to_num(self.raw_info.get("trailingPE")) or _to_num(self.raw_info.get("forwardPE"))
 
+        # Data-quality sanity: impossible ratios become "data not available", never shown
+        c, self.ratio_problems = clean_ratios(c, ticker=self.ticker_symbol)
+
         self.computed_metrics = c
         self.missing_metrics = [k for k, v in c.items() if v is None]
         self.available_metrics_count = len(c) - len(self.missing_metrics)
@@ -228,7 +233,10 @@ class FundamentalAnalyst:
             "sector": self.raw_info.get("sector", "Unknown"),
             "industry": self.raw_info.get("industry", "Unknown"),
             "data_as_of": self._financials_date(),
+            "market_cap": _to_num(self.raw_info.get("marketCap")) if (_to_num(self.raw_info.get("marketCap")) or 0) > 0 else None,
+            "ratio_problems": self.ratio_problems,
             "source": "yfinance",
+            "status": "ok" if self.available_metrics_count else "data not available",
         }
 
 def analyze_fundamentals(ticker: str) -> dict:
@@ -253,7 +261,10 @@ def analyze_fundamentals(ticker: str) -> dict:
             "sector": "Unknown",
             "industry": "Unknown",
             "data_as_of": None,
+            "market_cap": None,
+            "ratio_problems": [],
             "source": "yfinance",
+            "status": "data not available",
         }
 
 
