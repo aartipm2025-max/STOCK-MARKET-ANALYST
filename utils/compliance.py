@@ -89,6 +89,9 @@ BANNED_OUTPUT_TERMS = [
     r"verdict", r"winner", r"final\s+decision", r"should\s+you\s+invest", r"allocation", r"allocate",
     r"recommend\w*", r"good\s+investment", r"bad\s+investment", r"better\s+pick", r"top\s+pick",
     r"stay\s+invested", r"book\s+profits?", r"upside\s+potential", r"will\s+(?:rise|fall|go\s+up|go\s+down|double|crash|rally)",
+    # Tip Check verdict words: the tool reports evidence, never a verdict on a tip or stock
+    r"scam\w*", r"fraud\w*", r"safe", r"safer", r"safest", r"unsafe", r"risk\s+score", r"legit\w*",
+    r"pump[\s-]+and[\s-]+dump", r"genuine",
 ]
 # Case-sensitive rating labels (uppercase only — "add" / "watch" are normal English).
 BANNED_UPPERCASE_LABELS = [r"HOLD & ADD", r"ADD", r"REDUCE", r"PICK", r"WATCH", r"REBALANCE", r"AVOID ALL"]
@@ -167,8 +170,41 @@ def scrub_llm_text(text, context: str = ""):
     return None
 
 
-# Keys holding quoted source text or the fixed refusal notice: shown verbatim, not scanned.
-UNSCANNED_KEYS = {"headlines", "notice"}
+# Keys holding quoted source text, the fixed refusal notice, or the fixed Tip Check caveat
+# ("No red flags does not mean safe"): shown verbatim, not scanned.
+UNSCANNED_KEYS = {"headlines", "notice", "caveat", "quotes"}
+
+NO_FLAGS_CAVEAT = "No red flags does not mean safe."
+
+
+# ── 3. Pressure language in pasted tips (red flag g) ────────────────────────
+PRESSURE_PATTERNS = [
+    ("guaranteed", r"\bguarantee[ds]?\b"),
+    ("sure shot", r"\bsure[\s-]*shot\b"),
+    ("100%", r"(?<!\d)100\s*%(?!\s*(?:of|in)\b)|\b100\s+percent\b"),
+    ("jackpot", r"\bjack\s*pot\b"),
+    ("operator", r"\boperators?\b"),
+    ("multibagger", r"\bmulti[\s-]?bagg?ers?\b"),
+    ("buy before", r"\bbuy\s+before\b"),
+    ("last chance", r"\blast\s+chance\b"),
+    ("insider", r"\binsiders?\b|\binside\s+(?:info|news|tip)\b"),
+    # Hinglish
+    ("pakka", r"\bpakk?a\b"),
+    ("jaldi", r"\bjaldi\b"),
+    ("mauka", r"\bmauk[ae]\b"),
+    ("paisa double", r"\bpaisa\s+(?:double|doguna|dugna)\b"),
+]
+_PRESSURE_RE = [(name, re.compile(p, re.IGNORECASE)) for name, p in PRESSURE_PATTERNS]
+
+
+def find_pressure_phrases(text: str) -> list:
+    """Return [{"phrase": canonical, "quote": exact text}] for every pressure phrase in a tip."""
+    out = []
+    for name, rx in _PRESSURE_RE:
+        m = rx.search(text or "")
+        if m:
+            out.append({"phrase": name, "quote": m.group(0)})
+    return out
 
 
 def scan_output(obj, path: str = "") -> list:

@@ -35,9 +35,12 @@ def render_disclaimer(report: dict, stocks: list):
     dates = []
     for s in stocks:
         d = s.get("data_dates") or {}
+        if not d:
+            continue
         prefix = f"{short(s['ticker'])}: " if len(stocks) > 1 else ""
-        dates.append(f"{prefix}prices {d.get('prices')} · financials {d.get('financials')} · news fetched {d.get('news')}")
-    date_html = "<br>".join(html.escape(x) for x in dates)
+        dates.append(f"{prefix}prices {d.get('prices', 'n/a')} · financials {d.get('financials', 'n/a')} · "
+                     f"news fetched {d.get('news', 'n/a')}")
+    date_html = "<br>".join(html.escape(x) for x in dates) or "n/a"
     st.markdown(f"""
     <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:12px; padding:0.8rem 1.1rem; margin-bottom:1.2rem;
                 color:#334155; font-size:0.92rem;">
@@ -63,7 +66,13 @@ def render_summary(text: str, label: str = "Plain-language summary"):
 
 
 # ── per-stock sections ──────────────────────────────────────────────────────
+def render_data_notes(s: dict):
+    for note in s.get("data_notes") or []:
+        st.warning(note)
+
+
 def render_stock_sections(s: dict, show_chart: bool = True):
+    render_data_notes(s)
     st.markdown("### 📊 What the data shows")
     for f in s.get("facts", []):
         st.markdown(
@@ -169,6 +178,110 @@ def render_multi_report(report: dict):
     tabs = st.tabs([short(s["ticker"]) for s in stocks])
     for tab, s in zip(tabs, stocks):
         with tab:
-            st.markdown(f"#### {s['name']}  \n<span style='color:#64748b;'>{s['ticker']} · {s['sector']}</span>",
+            st.markdown(f"#### {s['name']}  \n<span style='color:#64748b;'>{s['ticker']} · {s.get('sector', 'Unknown')}</span>",
                         unsafe_allow_html=True)
-            render_stock_sections(s)
+            render_any_stock(s)
+
+
+# ── stocks outside the Nifty 100 / not found ────────────────────────────────
+def render_any_stock(s: dict):
+    """Route a stock to the right view by its coverage."""
+    u = s.get("universe", "nifty100")
+    if u == "not_found":
+        st.info(f"**{s.get('message', 'Stock not found on NSE')}** ({s['ticker'].replace('.NS', '')}). "
+                "Check the spelling or type the NSE symbol.")
+    elif u == "nse_other":
+        render_outside(s)
+    else:
+        render_stock_sections(s)
+
+
+def render_outside(s: dict):
+    st.info(f"**{s['coverage_note']}.**  \n{s.get('coverage_detail', '')}")
+    if s.get("checks"):
+        render_red_flags(s["checks"], heading="Checks from NSE data")
+    if s.get("disagreements"):
+        st.markdown("### ⚖️ Where signals disagree")
+        for d in s["disagreements"]:
+            st.markdown(f"- {d}")
+    _render_headlines(s)
+
+
+def _render_headlines(s: dict):
+    heads = s.get("headlines") or []
+    with st.expander(f"News from the last 30 days ({len(heads)}), quoted from the source"):
+        if s.get("news_summary"):
+            st.markdown(f"**AI summary of the news:** {s['news_summary']}")
+        if not heads:
+            st.write("No news found in the last 30 days.")
+        for h in heads:
+            title = html.escape(h.get("title") or "")
+            link = f"<a href='{html.escape(h['url'])}' target='_blank'>“{title}”</a>" if h.get("url") else f"“{title}”"
+            st.markdown(f"- {link} <span style='color:#64748b;'>({html.escape(str(h.get('source')))}, "
+                        f"{html.escape(str(h.get('date') or 'date not reported'))})</span>", unsafe_allow_html=True)
+        st.caption("Headlines are shown exactly as published. They are other people's words, not this tool's view.")
+
+
+# ── Tip Check ───────────────────────────────────────────────────────────────
+STATUS_ICON = {"found": "🚩", "not_found": "✓", "not_checked": "–"}
+STATUS_TEXT = {"found": "Found", "not_found": "Not found", "not_checked": "Could not check"}
+
+
+def render_red_flags(checks: dict, heading: str = None):
+    headline = checks.get("headline") or f"Red flags found: {checks.get('found', 0)} of {checks.get('checked', 0)} checked"
+    st.markdown(f"### 🚩 {heading + ': ' if heading else ''}{headline}")
+    for fl in checks.get("flags", []):
+        icon, label = STATUS_ICON[fl["status"]], STATUS_TEXT[fl["status"]]
+        with st.container(border=True):
+            st.markdown(f"**{icon} ({fl['code']}) {fl['name']}: {label}**")
+            st.markdown(fl["evidence"])
+            for q in fl.get("quotes") or []:
+                st.markdown(f"> “{html.escape(q)}”")
+            meta = []
+            if fl.get("source"):
+                meta.append(f"Source: {fl['source']}")
+            if fl.get("date"):
+                meta.append(f"Data date: {fl['date']}")
+            if fl.get("threshold"):
+                meta.append(f"Rule: {fl['threshold']}")
+            st.caption(fl["explain"] + ("  \n" + " · ".join(meta) if meta else ""))
+            if fl.get("note"):
+                st.warning(fl["note"])
+
+
+def render_tip_report(report: dict):
+    stock = report["stocks"][report["order"][0]]
+    tip = report.get("tip") or {}
+
+    st.markdown("### 📩 What the tip claims")
+    for line in tip.get("claims", []):
+        st.markdown(f"- {line}")
+    for q in tip.get("quotes", []):
+        st.markdown(f"> “{html.escape(q)}”")
+    st.caption(f"Claims read by: {tip.get('extracted_by', 'n/a')}. Personal details in the tip were removed before reading.")
+
+    if stock.get("universe") == "not_found":
+        render_any_stock(stock)
+    else:
+        if report.get("claim_vs_evidence"):
+            st.markdown("### ⚖️ The tip's claims vs the data")
+            for line in report["claim_vs_evidence"]:
+                st.markdown(f"- {line}")
+        if report.get("red_flags"):
+            render_red_flags(report["red_flags"])
+
+    st.info(f"**{report.get('caveat', 'No red flags does not mean safe.')}** These checks only look for some "
+            "warning signs in public data. They cannot tell you what will happen to the price.")
+
+    st.markdown("### ❓ What to check yourself")
+    for q in report.get("questions", []):
+        st.markdown(f"- {q}")
+
+    if stock.get("universe") == "nifty100":
+        st.divider()
+        st.markdown(f"## About {stock['name']}")
+        render_stock_sections(stock)
+    elif stock.get("universe") == "nse_other":
+        st.divider()
+        st.info(f"**{stock['coverage_note']}.**  \n{stock.get('coverage_detail', '')}")
+        _render_headlines(stock)
