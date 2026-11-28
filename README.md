@@ -257,7 +257,7 @@ streamlit run ui/streamlit_app.py
 
 ### 5. Run the tests
 ```bash
-pip install pytest
+pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 The suite covers: no banned rating word in any single / compare / portfolio output (with the LLM obeying, breaking the rules, or down), 10 advice queries (including 3 Hinglish) refused and followed by the neutral analysis, the scrub log, and the rendered Streamlit pages.
