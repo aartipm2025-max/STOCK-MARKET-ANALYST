@@ -21,3 +21,12 @@ test_keys.py
 backend/cache/*.json
 .venv/
 venv/
+
+# Runtime logs (advice refusals, scrub events, system logs)
+logs/
+.pytest_cache/
+
+# Only the two case-study screenshots are tracked
+docs/screenshots/*
+!docs/screenshots/before_single_stock.png
+!docs/screenshots/after_single_stock.png

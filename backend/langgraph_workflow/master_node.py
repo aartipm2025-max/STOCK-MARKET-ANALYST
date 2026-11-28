@@ -4,6 +4,7 @@ import json
 from langchain_core.prompts import PromptTemplate
 from utils.logger import get_logger
 from utils.llm_utils import invoke_with_failover, extract_json
+from utils.compliance import check_advice, strip_advice_words
 
 logger = get_logger("master_node")
 
@@ -29,7 +30,7 @@ COMMON_TICKERS = {
     "adani ports": "ADANIPORTS.NS", "ongc": "ONGC.NS", "ntpc": "NTPC.NS",
     "power grid": "POWERGRID.NS", "coal india": "COALINDIA.NS", "nestle": "NESTLEIND.NS",
     "ultratech": "ULTRACEMCO.NS", "zomato": "ETERNAL.NS", "eternal": "ETERNAL.NS",
-    "paytm": "PAYTM.NS", "nykaa": "NYKAA.NS", "dmart": "DMART.NS",
+    "paytm": "PAYTM.NS", "nykaa": "NYKAA.NS", "dmart": "DMART.NS", "suzlon": "SUZLON.NS",
     "apple": "AAPL", "microsoft": "MSFT", "nvidia": "NVDA", "google": "GOOGL",
     "alphabet": "GOOGL", "amazon": "AMZN", "tesla": "TSLA", "meta": "META",
 }
@@ -41,6 +42,7 @@ _STOPWORDS = {
     "BETTER", "BEST", "AMONG", "HOLDINGS", "REVIEW", "LTD", "LIMITED", "INDIA", "NSE", "BSE",
     "PE", "P/E", "EPS", "ROE", "ROCE", "IPO", "ETF", "NAV", "RSI", "MACD", "SMA", "EMA", "SIP",
     "GDP", "RBI", "SEBI", "FII", "DII", "AI", "NIFTY", "SENSEX", "USA", "US", "EV", "CAGR",
+    "TARGET", "PRICE", "MULTIBAGGER", "INVEST", "WILL", "GO", "UP", "DOWN", "KYA", "HAI",
 }
 
 
@@ -83,15 +85,15 @@ def rule_based_parse(query: str) -> dict:
     return {"intent": intent, "tickers": found}
 
 def parse_query_and_intent(query: str) -> dict:
-    """Production Ticker Resolver & Intent Classifier."""
+    """Ticker Resolver & Intent Classifier."""
     
     template = """
 ### MASTER ORCHESTRATOR PROMPT
-You are the entry point of a financial AI system. Your task is to classify user intent and extract stock tickers.
+You are the entry point of an educational stock-data system. Your ONLY task is to classify user intent and extract stock tickers. Do not give any opinion.
 
 #### INTENT RULES:
 1. "single_stock": User asks about ONE specific company (e.g., "Review Reliance").
-2. "comparison": User asks to compare TWO OR MORE companies (e.g., "TCS vs Infosys") or asks for "best stock among X, Y, Z".
+2. "comparison": User asks to compare TWO OR MORE companies (e.g., "TCS vs Infosys").
 3. "portfolio": User provides a list of stocks they OWN or asks to analyze their "portfolio" or "holdings".
 4. "general_query": Query is a general financial question, definition, or chat that DOES NOT require specific stock data (e.g., "What is a PE ratio?" or "How is the market today?").
 5. "unknown": Query is completely irrelevant to finance or markets.
@@ -157,8 +159,15 @@ def master_node_func(state: dict) -> dict:
     """Master node logic to process initial query and routing."""
     query = state.get("query", "")
     mode = state.get("mode", "Single Stock")
-    
-    parsed = parse_query_and_intent(query)
+
+    # Advice guard runs BEFORE any LLM call. Advice queries are refused politely and
+    # only the stock names (advice wording stripped) go on to ticker resolution.
+    advice_refused, pattern = check_advice(query)
+    if advice_refused:
+        query = strip_advice_words(query)
+        logger.info(f"Advice guard matched '{pattern}'; resolving tickers from: {query!r}")
+
+    parsed = parse_query_and_intent(query) if query else {"intent": "general_query", "tickers": []}
     
     intent = parsed["intent"]
     tickers = parsed["tickers"]
@@ -179,6 +188,7 @@ def master_node_func(state: dict) -> dict:
     return {
         "intent": intent,
         "tickers": tickers,
-        "error": parsed.get("error", "")
+        "error": parsed.get("error", ""),
+        "advice_refused": advice_refused,
     }
 

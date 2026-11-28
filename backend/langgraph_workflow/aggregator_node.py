@@ -1,361 +1,441 @@
-import os
+"""Aggregator node: turns the five agents' raw outputs into a NEUTRAL report.
+
+Per stock it builds four sections, all deterministic (they work with no LLM):
+  - facts:          "What the data shows" — numbers, plain explanation, source and date
+  - signals:        each agent's reading in plain words
+  - disagreements:  one or two lines when agents point in different directions
+  - questions:      2-3 things the user should check themselves
+An LLM may add a short plain-language summary. That text is scrubbed for any
+rating / advice / prediction word and dropped if it breaks the rules.
+No scores, ratings, rankings or recommendations are produced anywhere.
+"""
 import json
+
 from langchain_core.prompts import PromptTemplate
+
+from backend.langgraph_workflow.comparison import build_multi_stock_report, company_name, short, num
+from utils.compliance import DISCLAIMER, LLM_RULES, refusal_message, scrub_llm_text
+from utils.llm_utils import invoke_with_failover, extract_json
 from utils.logger import get_logger
-from utils.llm_utils import invoke_with_failover
-from backend.langgraph_workflow.comparison import build_multi_stock_report, stock_signals
 
 logger = get_logger("aggregator_node")
 
-
-def _cap(text: str) -> str:
-    """Uppercase only the first character (str.capitalize would lowercase 'ROE')."""
-    return text[:1].upper() + text[1:]
+NOT_AVAILABLE = "data not available"
+NON_BANK_DE_REFERENCE = 1.0
 
 
-def build_deterministic_sections(ticker_data: dict, agg: dict) -> dict:
-    """Build guaranteed section content from raw agent data."""
-    sections = {}
-    
-    # Fundamental
-    f_data = ticker_data.get("f") or {}
-    f_metrics = f_data.get("metrics", {})
-    sections["fundamental"] = (
-        f"• **Revenue Growth:** {f_metrics.get('revenue_growth', 'Unavailable')}\n\n"
-        f"• **P/E Ratio:** {f_metrics.get('pe_ratio', 'Unavailable')}\n\n"
-        f"• **Return on Equity:** {f_metrics.get('roe', 'Unavailable')}\n\n"
-        f"• **Debt-to-Equity:** {f_metrics.get('debt_to_equity', 'Unavailable')}\n\n"
-        f"• **Operating Margin:** {f_metrics.get('operating_margin', 'Unavailable')}"
-    )
-    
-    # Technical
-    t_data = ticker_data.get("t") or {}
-    t_ind = t_data.get("indicators", {})
-    sections["technical"] = (
-        f"• **RSI:** {t_ind.get('rsi_interpretation', 'Unavailable')}\n\n"
-        f"• **MACD Signal:** {t_ind.get('macd_signal', 'Unavailable')}\n\n"
-        f"• **50-Day SMA:** {t_ind.get('sma_50_interpretation', 'Unavailable')}\n\n"
-        f"• **200-Day SMA:** {t_ind.get('sma_200_interpretation', 'Unavailable')}\n\n"
-        f"• **Volume Trend:** {t_ind.get('volume_trend', 'Unavailable')}"
-    )
-    
-    # Sentiment
-    s_data = ticker_data.get("s") or {}
-    s_breakdown = s_data.get("sentiment_breakdown", {})
-    s_summary = s_data.get("summary", "No sentiment summary available.")
-    sections["sentiment"] = (
-        f"• **Articles Analyzed:** {s_data.get('articles', 0)}\n\n"
-        f"• **Positive:** {s_breakdown.get('positive', 0)} | **Neutral:** {s_breakdown.get('neutral', 0)} | **Negative:** {s_breakdown.get('negative', 0)}\n\n"
-        f"• **Summary:** {s_summary}"
-    )
-    
-    # Market Context
-    m_data = ticker_data.get("m") or {}
-    sections["market_context"] = (
-        f"• **Nifty 50 Trend:** {m_data.get('nifty_trend', 'Unavailable')}\n\n"
-        f"• **Sector Performance:** {m_data.get('sector_performance', 'Unavailable')}\n\n"
-        f"• **Peer Comparison:** {m_data.get('peer_comparison', 'Unavailable')}"
-    )
-    
-    # Recommendation
-    rec = agg.get("recommendation", "HOLD")
-    conf = agg.get("confidence_level", "N/A")
-    sections["recommendation"] = f"**{rec}**\nConfidence Level: {conf}"
-    
-    # Narrative & Risks — derived from the actual metrics
-    strengths, weaknesses = stock_signals(agg) if agg.get("ticker") else ([], [])
-    sections["narrative"] = (
-        f"• **Overall Score:** {agg.get('final_score', 'N/A')}/10 ({rec})\n\n"
-        f"• **Key Strengths:** {_cap(', '.join(strengths[:4]) or 'no standout strengths in the available data')}\n\n"
-        f"• **Key Concerns:** {_cap(', '.join(weaknesses[:4]) or 'no major red flags in the available data')}"
-    )
-    sections["risks"] = (
-        f"• **Technical Risk:** RSI {t_ind.get('rsi_interpretation', 'n/a')}, MACD {t_ind.get('macd_signal', 'n/a')}\n\n"
-        f"• **Fundamental Risk:** Debt-to-equity {f_metrics.get('debt_to_equity', 'n/a')}, operating margin {f_metrics.get('operating_margin', 'n/a')}\n\n"
-        f"• **Market Risk:** Nifty 50 {m_data.get('nifty_trend', 'n/a')}"
-    )
-    sections["horizon"] = (
-        "• **Short-Term:** Based on technical momentum indicators\n\n"
-        "• **Long-Term:** Based on fundamental strength and growth trajectory"
-    )
-    
-    return sections
+# ── formatting helpers ──────────────────────────────────────────────────────
+def _cur(ticker: str) -> str:
+    return "₹" if ticker.endswith((".NS", ".BO")) else "$"
 
 
-def parse_llm_report(report_text: str) -> dict:
-    """Parse LLM report into structured sections, stripping ALL header variants."""
-    import re
-    sections = {}
-    segments = report_text.split("---")
-    
-    section_map = {
-        "FUNDAMENTAL ANALYSIS": "fundamental",
-        "TECHNICAL ANALYSIS": "technical",
-        "SENTIMENT ANALYSIS": "sentiment",
-        "MARKET CONTEXT": "market_context",
-        "AI NARRATIVE SUMMARY": "narrative",
-        "RISK FACTORS": "risks",
-        "FINAL RECOMMENDATION": "recommendation",
-        "INVESTMENT HORIZON": "horizon"
+def _money(v, ticker) -> str:
+    v = num(v)
+    return NOT_AVAILABLE if v is None else f"{_cur(ticker)}{v:,.2f}"
+
+
+def _pct(v, signed=False) -> str:
+    """Decimal (0.182) -> '18.2%'."""
+    v = num(v)
+    if v is None:
+        return NOT_AVAILABLE
+    return f"{v * 100:+.1f}%" if signed else f"{v * 100:.1f}%"
+
+
+def _pp(v) -> str:
+    """Already-a-percentage (0.37) -> '+0.37%'."""
+    v = num(v)
+    return NOT_AVAILABLE if v is None else f"{v:+.2f}%"
+
+
+def _fact(label, value, explain, source, date):
+    return {"label": label, "value": value, "explain": explain, "source": source, "date": date or "date not reported"}
+
+
+def _sign(x):
+    return (x > 0) - (x < 0)
+
+
+# ── per-stock sections ──────────────────────────────────────────────────────
+def build_facts(ticker: str, raw: dict) -> list:
+    f = raw.get("f") or {}
+    fv = f.get("raw_values") or {}
+    t = raw.get("t") or {}
+    ind = t.get("indicators") or {}
+    s = raw.get("s") or {}
+    m = raw.get("m") or {}
+    cur = _cur(ticker)
+    pdate, fdate = t.get("latest_data_date"), f.get("data_as_of")
+    facts = []
+
+    # Price (yfinance)
+    facts.append(_fact("Last closing price", _money(ind.get("current_price"), ticker),
+                       "The price of one share when the market last closed.", "yfinance", pdate))
+    lo, hi = num(ind.get("low_1y")), num(ind.get("high_1y"))
+    facts.append(_fact("12-month price range",
+                       f"{cur}{lo:,.2f} to {cur}{hi:,.2f}" if lo is not None and hi is not None else NOT_AVAILABLE,
+                       "Lowest and highest closing price over the last 12 months.", "yfinance", pdate))
+    ch = num(ind.get("change_1y_pct"))
+    facts.append(_fact("Price change over 12 months", _pp(ch),
+                       "How much the share price moved over the last year. Past moves do not tell you future moves.",
+                       "yfinance", pdate))
+    facts.append(_fact("50-day average price", _money(ind.get("sma_50"), ticker),
+                       "Average closing price of the last 50 trading days (about 2.5 months). Shows the recent trend.",
+                       "yfinance", pdate))
+    facts.append(_fact("200-day average price", _money(ind.get("sma_200"), ticker),
+                       "Average closing price of the last 200 trading days (about 10 months). Shows the long-term trend.",
+                       "yfinance", pdate))
+
+    rsi = num(ind.get("rsi"))
+    if rsi is None:
+        rsi_val = NOT_AVAILABLE
+    elif rsi > 70:
+        rsi_val = f"{rsi:.0f} - above 70, a level many traders call overbought"
+    elif rsi < 30:
+        rsi_val = f"{rsi:.0f} - below 30, a level many traders call oversold"
+    else:
+        rsi_val = f"{rsi:.0f} - between 30 and 70, the middle range"
+    facts.append(_fact("RSI (Relative Strength Index)", rsi_val,
+                       "A 0-100 number showing how fast and how far the price moved in the last 14 days.",
+                       "yfinance", pdate))
+
+    macd = ind.get("macd_vs_signal")
+    facts.append(_fact("MACD", f"MACD line is {macd} its signal line" if macd else NOT_AVAILABLE,
+                       "MACD compares a short-term and a longer-term average price. Above its signal line means recent "
+                       "price momentum has been picking up; below means it has been slowing.", "yfinance", pdate))
+    vol = ind.get("volume_vs_avg")
+    facts.append(_fact("Trading volume", f"Latest day's volume was {vol} its 20-day average" if vol else NOT_AVAILABLE,
+                       "Volume is the number of shares traded in a day.", "yfinance", pdate))
+
+    # Fundamentals (yfinance, latest annual financials)
+    g = num(fv.get("revenue_growth"))
+    facts.append(_fact("Revenue growth", f"{_pct(g, signed=True)} vs the previous year" if g is not None else NOT_AVAILABLE,
+                       "Revenue is the company's total sales.", "yfinance", fdate))
+    om = num(fv.get("operating_margin"))
+    facts.append(_fact("Operating margin", _pct(om),
+                       f"Of every {cur}100 of sales, about {cur}{om * 100:.0f} was left as profit from the core business "
+                       "(before interest and tax)." if om is not None else
+                       "Profit from the core business as a share of sales.", "yfinance", fdate))
+    roe = num(fv.get("roe"))
+    facts.append(_fact("ROE (Return on Equity)", _pct(roe),
+                       f"For every {cur}100 of shareholders' money in the business, the company earned about "
+                       f"{cur}{roe * 100:.0f} of profit in a year." if roe is not None else
+                       "Yearly profit for every rupee of shareholders' money in the business.", "yfinance", fdate))
+    de = num(fv.get("debt_to_equity"))
+    de_explain = (f"The company has borrowed about {cur}{de:.2f} for every {cur}1 of its own (shareholders') money."
+                  if de is not None else "How much the company has borrowed for every rupee of its own money.")
+    if f.get("is_bank"):
+        de_explain += " For banks, borrowing (including deposits) is part of the business, so D/E is naturally high."
+    facts.append(_fact("D/E (Debt-to-Equity)", NOT_AVAILABLE if de is None else f"{de:.2f}", de_explain, "yfinance", fdate))
+    pe = num(fv.get("pe_ratio"))
+    facts.append(_fact("P/E (Price-to-Earnings)", NOT_AVAILABLE if pe is None else f"{pe:.1f}",
+                       (f"Share price divided by yearly profit per share: you pay about {cur}{pe:.1f} for every {cur}1 of "
+                        "yearly profit. What counts as high or low differs a lot by sector.") if pe is not None else
+                       "Share price divided by yearly profit per share.", "yfinance", fdate))
+
+    # Market context (yfinance)
+    sc, nc = num(m.get("stock_change_5d_pct")), num(m.get("nifty_change_5d_pct"))
+    facts.append(_fact("Last 5 trading sessions",
+                       f"Stock {_pp(sc)}, Nifty 50 {_pp(nc)}" if sc is not None or nc is not None else NOT_AVAILABLE,
+                       "The Nifty 50 is an index of 50 large Indian companies; it shows how the overall market moved.",
+                       "yfinance", m.get("as_of") or pdate))
+
+    # News (public news)
+    n = s.get("articles", 0) or 0
+    b = s.get("sentiment_breakdown") or {}
+    if not n:
+        news_val = "No news articles found"
+    elif s.get("classified"):
+        counted = b.get("positive", 0) + b.get("neutral", 0) + b.get("negative", 0)
+        news_val = (f"{n} articles: {b.get('positive', 0)} positive, {b.get('neutral', 0)} neutral, {b.get('negative', 0)} negative"
+                    + (f" ({counted} of {n} classified by the AI model)" if counted != n else ""))
+    else:
+        news_val = f"{n} articles found; tone could not be classified (AI model unavailable)"
+    if n and s.get("article_dates"):
+        news_val += f" (articles dated {s['article_dates']})"
+    facts.append(_fact("Recent news (web search)", news_val,
+                       "Tone of the headlines (good or bad news for the company), classified by an AI model. "
+                       "It describes the news, not the stock. Check the article dates: some may be old.",
+                       "public news", s.get("fetched_on")))
+    return facts
+
+
+def build_signals(raw: dict) -> list:
+    """Each agent's reading in plain words. 'dir' (+1/0/-1) is internal, used only to find disagreements."""
+    f = raw.get("f") or {}
+    fv = f.get("raw_values") or {}
+    ind = (raw.get("t") or {}).get("indicators") or {}
+    s = raw.get("s") or {}
+    m = raw.get("m") or {}
+    out = []
+
+    def add(agent, text, d=0, kind=None, short_text=None):
+        out.append({"agent": agent, "text": text, "dir": d, "kind": kind, "short": short_text})
+
+    roe = num(fv.get("roe"))
+    if roe is not None:
+        if roe >= 0.15:
+            add("Fundamentals", f"Profitability is high: ROE {roe * 100:.1f}%, above the 15% reference used here.", 1, "fund", f"ROE {roe * 100:.1f}%")
+        elif roe < 0.08:
+            add("Fundamentals", f"Profitability is low: ROE {roe * 100:.1f}%, below 8%.", -1, "fund", f"ROE {roe * 100:.1f}%")
+        else:
+            add("Fundamentals", f"Profitability is moderate: ROE {roe * 100:.1f}%, between 8% and 15%.", 0, "fund")
+
+    de = num(fv.get("debt_to_equity"))
+    if de is not None:
+        if f.get("is_bank"):
+            add("Fundamentals", f"This is a bank, so borrowing is part of its business; its D/E of {de:.2f} is not compared with the non-bank reference.", 0, "fund")
+        elif de < 0.5:
+            add("Fundamentals", f"Debt is low for its sector: D/E {de:.2f}, well under the 1.0 reference used for non-bank companies.", 1, "fund", f"D/E {de:.2f}")
+        elif de <= NON_BANK_DE_REFERENCE:
+            add("Fundamentals", f"Debt is moderate: D/E {de:.2f}, under the 1.0 reference used for non-bank companies.", 0, "fund")
+        else:
+            add("Fundamentals", f"Debt is high: D/E {de:.2f}, above the 1.0 reference used for non-bank companies.", -1, "fund", f"D/E {de:.2f}")
+
+    g = num(fv.get("revenue_growth"))
+    if g is not None:
+        if g > 0.05:
+            add("Fundamentals", f"Sales are growing: revenue up {g * 100:.1f}% on the previous year.", 1, "fund", f"revenue up {g * 100:.1f}%")
+        elif g < 0:
+            add("Fundamentals", f"Sales are shrinking: revenue down {abs(g) * 100:.1f}% on the previous year.", -1, "fund", f"revenue down {abs(g) * 100:.1f}%")
+        else:
+            add("Fundamentals", f"Sales are roughly flat: revenue {g * 100:+.1f}% on the previous year.", 0, "fund")
+
+    om = num(fv.get("operating_margin"))
+    if om is not None:
+        if om >= 0.15:
+            add("Fundamentals", f"Margins are wide: operating margin {om * 100:.1f}%, above 15%.", 1, "fund", f"operating margin {om * 100:.1f}%")
+        elif om < 0.08:
+            add("Fundamentals", f"Margins are thin: operating margin {om * 100:.1f}%, below 8%.", -1, "fund", f"operating margin {om * 100:.1f}%")
+        else:
+            add("Fundamentals", f"Margins are moderate: operating margin {om * 100:.1f}%.", 0, "fund")
+
+    pe = num(fv.get("pe_ratio"))
+    if pe is not None:
+        add("Valuation", f"P/E is {pe:.1f}. Whether that is high or low depends on the sector, so compare it with similar companies.", 0, "valuation")
+
+    price, s200, s50 = num(ind.get("current_price")), num(ind.get("sma_200")), num(ind.get("sma_50"))
+    if price and s200:
+        if price > s200:
+            add("Price trend", "Price is above its 200-day average: the long-term trend has been upward.", 1, "price", "above its 200-day average")
+        else:
+            add("Price trend", "Price is below its 200-day average: the long-term trend has been downward.", -1, "price", "below its 200-day average")
+    if price and s50:
+        add("Price trend", f"Price is {'above' if price > s50 else 'below'} its 50-day average: recent weeks have been "
+                           f"{'stronger' if price > s50 else 'weaker'} than the last 2.5 months on average.",
+            1 if price > s50 else -1, "short_trend")
+    rsi = num(ind.get("rsi"))
+    if rsi is not None and (rsi > 70 or rsi < 30):
+        add("Price trend", f"RSI is {rsi:.0f}: the price has moved {'up' if rsi > 70 else 'down'} quickly in the last 14 days.", 0, "rsi")
+
+    n = s.get("articles", 0) or 0
+    b = s.get("sentiment_breakdown") or {}
+    if n and s.get("classified"):
+        pos, neg = b.get("positive", 0), b.get("negative", 0)
+        total = max(pos + neg + b.get("neutral", 0), 1)
+        if pos > neg and pos / total >= 0.5:
+            add("News", f"Recent news tone was mostly positive ({pos} of {total} headlines).", 1, "news", "mostly positive news")
+        elif neg > pos and neg / total >= 0.5:
+            add("News", f"Recent news tone was mostly negative ({neg} of {total} headlines).", -1, "news", "mostly negative news")
+        else:
+            add("News", f"Recent news tone was mixed or neutral ({pos} positive, {neg} negative of {total}).", 0, "news")
+    elif not n:
+        add("News", "No recent news found.", 0, "news")
+
+    sc, nc = num(m.get("stock_change_5d_pct")), num(m.get("nifty_change_5d_pct"))
+    if sc is not None and nc is not None:
+        add("Market", f"Over the last 5 sessions the stock moved {sc:+.2f}% while the Nifty 50 moved {nc:+.2f}%.", 0, "market")
+    return out
+
+
+def find_disagreements(signals: list) -> list:
+    """One or two lines when agents point in different directions."""
+    def direction(kind):
+        ds = [x["dir"] for x in signals if x["kind"] == kind]
+        if kind == "fund" and len(ds) < 2:
+            return 0, None
+        d = _sign(sum(ds))
+        evidence = [x["short"] for x in signals if x["kind"] == kind and x["dir"] == d and x["short"]]
+        return d, ", ".join(evidence[:2]) or None
+
+    fund, fund_ev = direction("fund")
+    price, price_ev = direction("price")
+    news, news_ev = direction("news")
+    short_t, _ = direction("short_trend")
+
+    lean = {1: "lean positive", -1: "lean negative"}
+    tone = {1: "mostly positive", -1: "mostly negative"}
+    lines = []
+    if fund and price and fund != price:
+        lines.append(f"The business numbers {lean[fund]} ({fund_ev}), but the share price is {price_ev}.")
+    if news and price and news != price:
+        lines.append(f"Recent news has been {tone[news]}, but the share price is {price_ev}.")
+    if fund and news and fund != news and len(lines) < 2:
+        lines.append(f"The business numbers {lean[fund]} ({fund_ev}), but recent news has been {tone[news]}.")
+    if price and short_t and price != short_t and len(lines) < 2:
+        lines.append("The long-term and short-term price trends differ: the price is "
+                     f"{'above' if price > 0 else 'below'} its 200-day average but "
+                     f"{'above' if short_t > 0 else 'below'} its 50-day average.")
+    return lines[:2]
+
+
+TIP_QUESTION = "Who shared this tip with you, and could they gain if you act on it?"
+HORIZON_QUESTION = "Is this money you won't need for the next 3-5 years, even if the price falls sharply in between?"
+
+
+def build_questions(raw: dict, disagreements: list) -> list:
+    f = raw.get("f") or {}
+    fv = f.get("raw_values") or {}
+    s = raw.get("s") or {}
+    b = s.get("sentiment_breakdown") or {}
+    qs = []
+
+    g, de, pe = num(fv.get("revenue_growth")), num(fv.get("debt_to_equity")), num(fv.get("pe_ratio"))
+    if g is not None and g < 0:
+        qs.append(f"Revenue fell {abs(g) * 100:.1f}%. What reason does the company give in its latest results or annual report?")
+    if de is not None and de > NON_BANK_DE_REFERENCE and not f.get("is_bank"):
+        qs.append(f"D/E is {de:.2f}. Why has the company borrowed this much, and when does the debt have to be repaid? (See the annual report.)")
+    if disagreements:
+        qs.append("The signals point in different directions. As a long-term investor, which matters more to you: the business numbers or the recent price trend?")
+    if s.get("classified") and b.get("negative", 0) > b.get("positive", 0):
+        qs.append("Read the negative headlines in full. Is the issue a one-time event or something ongoing?")
+    if pe is not None:
+        industry = f.get("industry") if f.get("industry") not in (None, "Unknown") else "this sector"
+        qs.append(f"Is a P/E of {pe:.1f} usual for {industry} companies? Compare it with 2-3 similar companies on the NSE website.")
+    missing = [x.replace("_", " ") for x in (f.get("missing_metrics") or [])]
+    if missing:
+        qs.append(f"Some numbers were not available ({', '.join(missing)}). Can you find them in the annual report or on the NSE/BSE website?")
+
+    picked = qs[:2] + [TIP_QUESTION]
+    if len(picked) < 3:
+        picked.append(HORIZON_QUESTION)
+    return picked[:3]
+
+
+def build_stock_report(agg: dict) -> dict:
+    """Neutral per-stock report from raw agent data. Always works without an LLM."""
+    ticker = agg["ticker"]
+    raw = agg.get("raw_metrics") or {}
+    f, t, s, m = (raw.get(k) or {} for k in ("f", "t", "s", "m"))
+    signals = build_signals(raw)
+    disagreements = find_disagreements(signals)
+    return {
+        "ticker": ticker,
+        "name": company_name(agg),
+        "sector": f.get("sector") or m.get("sector") or "Unknown",
+        "industry": f.get("industry") or "Unknown",
+        "data_dates": {
+            "prices": t.get("latest_data_date") or "date not reported",
+            "financials": f.get("data_as_of") or "date not reported",
+            "news": s.get("fetched_on") or "date not reported",
+        },
+        "facts": build_facts(ticker, raw),
+        "signals": [{"agent": x["agent"], "text": x["text"]} for x in signals],
+        "disagreements": disagreements,
+        "questions": build_questions(raw, disagreements),
+        "news_summary": s.get("summary"),          # LLM-written, already scrubbed in sentiment_model
+        "headlines": s.get("headlines") or [],     # quoted source text, shown verbatim
+        "missing": f.get("missing_metrics") or [],
     }
-    
-    # Headers to strip from content (all possible LLM formats)
-    all_headers = [
-        "FUNDAMENTAL ANALYSIS", "TECHNICAL ANALYSIS", "SENTIMENT ANALYSIS",
-        "MARKET CONTEXT", "AI NARRATIVE SUMMARY", "RISK FACTORS",
-        "FINAL RECOMMENDATION", "INVESTMENT HORIZON",
-        "REPORT FOR", "INSTITUTIONAL FINANCIAL", "CRITICAL RULES",
-        "Agent Data", "RULES:"
-    ]
-    
-    for segment in segments:
-        seg_upper = segment.upper().strip()
-        for header, key in section_map.items():
-            if header in seg_upper:
-                cleaned = segment
-                # Strip all header formats: **HEADER**, ### HEADER, HEADER, etc.
-                for h in all_headers:
-                    # Remove **Header** (bold)
-                    cleaned = re.sub(r'\*\*\s*' + re.escape(h) + r'\s*\*\*', '', cleaned, flags=re.IGNORECASE)
-                    # Remove ### Header (markdown heading)
-                    cleaned = re.sub(r'#{1,4}\s*' + re.escape(h), '', cleaned, flags=re.IGNORECASE)
-                    # Remove plain Header at start of line
-                    cleaned = re.sub(r'^\s*' + re.escape(h) + r'\s*$', '', cleaned, flags=re.IGNORECASE | re.MULTILINE)
-                
-                # Remove any leftover ### or ** lines that are now empty
-                cleaned = re.sub(r'^\s*[#*]+\s*$', '', cleaned, flags=re.MULTILINE)
-                # Force newlines before every bullet point •
-                cleaned = re.sub(r'(?<!\n)\s*•\s*', '\n\n• ', cleaned)
-                # Collapse excessive newlines
-                cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
-                
-                content = cleaned.strip()
-                if content:
-                    sections[key] = content
-                break
-    
-    return sections
+
+
+# ── optional LLM summary ────────────────────────────────────────────────────
+def _llm_view(report: dict) -> dict:
+    return {
+        "stock": f"{report['name']} ({report['ticker']})",
+        "facts": {x["label"]: x["value"] for x in report["facts"]},
+        "signals": [x["text"] for x in report["signals"]],
+        "where_signals_disagree": report["disagreements"],
+    }
+
+
+def llm_stock_summary(report: dict):
+    template = """### NEUTRAL STOCK SUMMARY
+You help a beginner investor in India understand a stock's data. Write a plain-language summary
+(3-4 short sentences) of what the data below shows, including where the signals disagree.
+
+{rules}
+
+Return STRICT JSON only, no preamble: {{"summary": "<text>"}}
+
+Data:
+{data}
+"""
+    prompt = PromptTemplate(template=template, input_variables=["rules", "data"])
+    try:
+        resp = invoke_with_failover(prompt, {"rules": LLM_RULES, "data": json.dumps(_llm_view(report), ensure_ascii=False)},
+                                    temperature=0.2)
+        text = extract_json(resp.content).get("summary")
+        return scrub_llm_text(text.strip() if isinstance(text, str) else None, context=f"stock_summary:{report['ticker']}")
+    except Exception as e:
+        logger.error(f"LLM summary failed: {e}. Showing rule-based sections only.")
+        return None
+
+
+# ── node ────────────────────────────────────────────────────────────────────
+def _message(text: str, notice=None) -> dict:
+    return {"final_analysis": json.dumps({"mode": "message", "message": text, "notice": notice,
+                                          "disclaimer": DISCLAIMER}, ensure_ascii=False),
+            "aggregated_data": []}
 
 
 def summarize_results(state: dict) -> dict:
-    """Production Aggregator & Report Generator Node — returns structured sections."""
+    """Aggregator & report generator: neutral sections for single / compare / portfolio."""
     intent = state.get("intent", "")
     tickers = state.get("tickers", [])
-    
-    # Handle explicit error cases from master_node
+    refused = bool(state.get("advice_refused"))
+
     if intent == "error_quota":
-        return {
-            "final_analysis": json.dumps({
-                "recommendation": "⚠️ API Quota Reached",
-                "fundamental": "All configured LLM providers (Groq / Gemini / OpenAI) are rate-limited or out of quota, and no ticker could be recognised from the query. Try again shortly or type the NSE symbol directly (e.g. RELIANCE).",
-                "technical": "", "sentiment": "", "market_context": "",
-                "narrative": "", "risks": "", "horizon": ""
-            }),
-            "aggregated_data": []
-        }
+        return _message("All configured AI providers (Groq / Gemini / OpenAI) are rate-limited or out of quota, and no "
+                        "ticker could be recognised from the query. Try again shortly or type the NSE symbol directly "
+                        "(e.g. RELIANCE).", refusal_message([]) if refused else None)
     if intent == "error_general":
-        return {
-            "final_analysis": json.dumps({
-                "recommendation": f"❌ System Error: {state.get('error', 'Unknown')}",
-                "fundamental": "", "technical": "", "sentiment": "",
-                "market_context": "", "narrative": "", "risks": "", "horizon": ""
-            }),
-            "aggregated_data": []
-        }
-    
+        return _message(f"System error: {state.get('error', 'Unknown')}", refusal_message([]) if refused else None)
+    if not tickers:
+        if refused:
+            return _message("No stock name was found in your question.", refusal_message([]))
+        if intent == "unknown":
+            return _message("This tool only looks at stock data. Type a company name or NSE symbol, e.g. Reliance.")
+        return _message("No stock could be identified from your query. Type a company name or NSE symbol, "
+                        "e.g. Reliance or TCS vs Infosys.")
+
     fundamental = state.get("fundamental_data", {})
     technical = state.get("technical_data", {})
     sentiment = state.get("sentiment_data", {})
     market_context = state.get("context_data", {})
     portfolio = state.get("portfolio_data", {})
-    
+
     aggregation_results = []
-    
-    # Process scores for each ticker
     for ticker in tickers:
-        f_score = fundamental.get(ticker, {}).get("fundamental_score", 0.0)
-        t_score = technical.get(ticker, {}).get("technical_score", 0.0)
-        s_score = sentiment.get(ticker, {}).get("sentiment_score", 0.0)
-        m_score = market_context.get(ticker, {}).get("market_context_score", 0.0)
-        
-        # Dynamic weight allocation — if fundamental data is missing, redistribute weight to technical + sentiment
-        if f_score > 0:
-            final_score = (0.4 * f_score) + (0.3 * t_score) + (0.3 * s_score)
-        else:
-            # No fundamental data — weight technical 50%, sentiment 50%
-            final_score = (0.5 * t_score) + (0.5 * s_score)
-        confidence_pct = round(final_score * 10, 1)
-
-        # Recommendation logic
-        if final_score >= 7.5: rec = "STRONG BUY"
-        elif final_score >= 6.0: rec = "BUY"
-        elif final_score >= 4.0: rec = "HOLD"
-        else: rec = "AVOID"
-
-        # Extract latest date from technical data
-        analysis_date = technical.get(ticker, {}).get("latest_data_date", "Unknown")
-        
-        aggregation_results.append({
+        a = {
             "ticker": ticker,
-            "scores": {
-                "fundamental": f_score, 
-                "technical": t_score, 
-                "sentiment": s_score,
-                "market_context": m_score
-            },
-            "final_score": round(final_score, 2),
-            "confidence_level": f"{confidence_pct}%",
-            "recommendation": rec,
-            "analysis_date": analysis_date,
+            "analysis_date": technical.get(ticker, {}).get("latest_data_date", "Unknown"),
             "raw_metrics": {
                 "f": fundamental.get(ticker),
                 "t": technical.get(ticker),
                 "s": sentiment.get(ticker),
-                "m": market_context.get(ticker)
-            }
-        })
-
-    # Mode-Specific Enhancements
-    if intent == "comparison":
-        aggregation_results.sort(key=lambda x: x['final_score'], reverse=True)
-    
-    if not tickers and intent not in ["general_query", "error_quota", "error_general"]:
-        msg = "I'm sorry, I specialize in stock market and financial analysis." if intent == "unknown" else "No stock tickers could be resolved from your query."
-        return {
-            "final_analysis": json.dumps({
-                "recommendation": msg,
-                "fundamental": "", "technical": "", "sentiment": "",
-                "market_context": "", "narrative": "", "risks": "", "horizon": ""
-            }),
-            "aggregated_data": []
+                "m": market_context.get(ticker),
+            },
         }
+        a["name"] = company_name(a)
+        aggregation_results.append(a)
 
-    # Multi-stock modes: one final decision + comparison + per-stock details
-    if intent in ("comparison", "portfolio") and len(aggregation_results) > 1:
-        logger.info(f"Building {intent} verdict for {tickers}")
-        multi = build_multi_stock_report(intent, aggregation_results, portfolio, build_deterministic_sections)
-        verdict = multi["verdict"]
-        report = {
-            "mode": intent,
-            "verdict": verdict,
-            "stocks": multi["stocks"],
-            "recommendation": f"**{verdict['call']}**\n{verdict['headline']}",
-        }
-        return {"final_analysis": json.dumps(report, default=str), "aggregated_data": multi["ranked"]}
-
-    # Step 1: Build DETERMINISTIC sections from raw agent data (always works)
-    report_sections = {}
-    if aggregation_results:
-        target = aggregation_results[0]
-        report_sections = build_deterministic_sections(target.get("raw_metrics", {}), target)
-
-    # Step 2: Try LLM for enhanced narrative (optional upgrade)
-    data_for_llm = json.dumps(aggregation_results, indent=2)
-    conf_val = aggregation_results[0].get("confidence_level", "N/A") if aggregation_results else "N/A"
-    
-    template = """
-### INSTITUTIONAL FINANCIAL RESEARCH REPORT GENERATOR
-You are a senior equity research analyst. Generate a professional report based ONLY on the provided Agent Data.
-Use the EXACT section headers below, separated by --- delimiters. Each bullet must be on its own line.
-
----
-
-**FUNDAMENTAL ANALYSIS**
-• **Revenue Growth:** [Insight]
-
-• **P/E Ratio:** [Insight]
-
-• **Return on Equity:** [Insight]
-
-• **Debt-to-Equity:** [Insight]
-
-• **Operating Margin:** [Insight]
-
----
-
-**TECHNICAL ANALYSIS**
-• **RSI:** [Insight]
-
-• **MACD:** [Insight]
-
-• **Moving Averages:** [Insight]
-
----
-
-**SENTIMENT ANALYSIS**
-• **Market Sentiment:** [Insight]
-
-• **Risk/Confidence Drivers:** [Insight]
-
----
-
-**MARKET CONTEXT**
-• **Nifty 50 Trend:** [Insight]
-
-• **Sector Performance:** [Insight]
-
-• **Peer Comparison:** [Insight]
-
----
-
-**AI NARRATIVE SUMMARY**
-• **Growth Outlook:** [Insight]
-
-• **Key Strengths:** [Insight]
-
-• **Key Risks:** [Insight]
-
----
-
-**RISK FACTORS**
-• **Technical Risk:** [Insight]
-
-• **Fundamental Risk:** [Insight]
-
-• **Market Risk:** [Insight]
-
----
-
-**FINAL RECOMMENDATION**
-**[STRONG BUY / BUY / HOLD / AVOID]**
-Confidence Level: {confidence_placeholder}
-
----
-
-**INVESTMENT HORIZON**
-• **Short-Term Outlook:** [Insight]
-
-• **Long-Term Outlook:** [Insight]
-
----
-
-RULES: Output ONLY analysis. No prompt instructions. Each bullet on a new line. Professional tone.
-
-Agent Data:
-{data_for_llm}
-"""
-    prompt = PromptTemplate(template=template, input_variables=["data_for_llm", "confidence_placeholder"])
-
-    try:
-        logger.info(f"Attempting {intent} institutional report generation...")
-        response = invoke_with_failover(prompt, {
-            "data_for_llm": data_for_llm,
-            "confidence_placeholder": conf_val
-        }, temperature=0.3)
-        llm_report = response.content.strip()
-        logger.info("LLM report generation successful.")
-        
-        # Parse LLM output and overlay onto deterministic sections
-        llm_sections = parse_llm_report(llm_report)
-        for key, value in llm_sections.items():
-            if value and len(value.strip()) > 10:
-                report_sections[key] = value
-                
-    except Exception as e:
-        logger.error(f"LLM failure: {e}. Using deterministic sections only.")
-
-    # Serialize sections as JSON string for state transport
-    return {
-        "final_analysis": json.dumps(report_sections),
-        "aggregated_data": aggregation_results
+    stocks = {a["ticker"]: build_stock_report(a) for a in aggregation_results}
+    names = [stocks[t]["name"] for t in tickers]
+    report = {
+        "mode": "single",
+        "disclaimer": DISCLAIMER,
+        "notice": refusal_message(names) if refused else None,
+        "order": list(tickers),
+        "stocks": stocks,
+        "summary": None,
     }
+
+    if intent in ("comparison", "portfolio") and len(aggregation_results) > 1:
+        logger.info(f"Building neutral {intent} report for {tickers}")
+        report.update(build_multi_stock_report(intent, aggregation_results, stocks, portfolio))
+    else:
+        report["summary"] = llm_stock_summary(stocks[tickers[0]])
+
+    return {"final_analysis": json.dumps(report, default=str, ensure_ascii=False),
+            "aggregated_data": aggregation_results}

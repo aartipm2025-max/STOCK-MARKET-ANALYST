@@ -184,60 +184,25 @@ class FundamentalAnalyst:
         self.available_metrics_count = len(c) - len(self.missing_metrics)
         print(f"DEBUG: Computed metrics: {self.computed_metrics}")
 
-    def score_and_aggregate(self):
-        """Step 5 & 6: Partial scoring and final aggregation."""
-        print(f"--- [SCORE] Aggregating final results for {self.ticker_symbol} ---")
-        
-        c = self.computed_metrics
-        score_weight = 0
-        total_possible_weight = 0
+    def _financials_date(self):
+        """Period-end date of the most recent annual financials (the 'as of' date for these facts)."""
+        for df in (self.raw_financials, self.raw_balance_sheet):
+            try:
+                if df is not None and not df.empty:
+                    return pd.Timestamp(df.columns[0]).strftime("%d %b %Y")
+            except Exception:
+                continue
+        return None
 
-        # ROE Scoring
-        if c["roe"] is not None:
-            total_possible_weight += 1
-            if c["roe"] > 0.15: score_weight += 1
-            elif c["roe"] > 0.08: score_weight += 0.5
-        
-        # Debt Scoring (Bank Adjusted)
-        if c["debt_to_equity"] is not None:
-            total_possible_weight += 1
-            threshold = 2.5 if self.is_bank else 1.0
-            if c["debt_to_equity"] < threshold: score_weight += 1
-            elif c["debt_to_equity"] < (threshold * 1.5): score_weight += 0.5
+    def build_result(self):
+        """Step 5: Package facts only. No scoring, no rating."""
+        print(f"--- [RESULT] Packaging facts for {self.ticker_symbol} ---")
 
-        # Revenue Growth Scoring
-        if c["revenue_growth"] is not None:
-            total_possible_weight += 1
-            if c["revenue_growth"] > 0.12: score_weight += 1
-            elif c["revenue_growth"] > 0.05: score_weight += 0.6
-            elif c["revenue_growth"] > 0: score_weight += 0.3
+        if self.available_metrics_count >= 4: completeness = "high"
+        elif self.available_metrics_count >= 2: completeness = "medium"
+        else: completeness = "low"
 
-        # Margin Scoring
-        if c["operating_margin"] is not None:
-            total_possible_weight += 1
-            if c["operating_margin"] > 0.15: score_weight += 1
-            elif c["operating_margin"] > 0.08: score_weight += 0.5
-
-        # Final Score Calculation
-        if total_possible_weight == 0:
-            final_score = 3.0 # Neutral safety baseline as per requirement
-        else:
-            final_score = (score_weight / total_possible_weight) * 10
-        
-        # Enforcement of Rule 7: Never return 0.0 unless explicit negative
-        if final_score < 3.0:
-            # Check if fundamentals are actually negative
-            is_bad = (c["roe"] is not None and c["roe"] < 0) or \
-                     (c["revenue_growth"] is not None and c["revenue_growth"] < -0.1)
-            if not is_bad:
-                final_score = 3.0
-
-        # Confidence Level Calculation
-        if self.available_metrics_count >= 4: confidence = "high"
-        elif self.available_metrics_count >= 2: confidence = "medium"
-        else: confidence = "low"
-
-        # Format Validation for UI
+        # Formatted strings for display
         formatted_metrics = {}
         for k, v in self.computed_metrics.items():
             if v is None:
@@ -250,19 +215,20 @@ class FundamentalAnalyst:
         return {
             "agent": "fundamental",
             "ticker": self.ticker_symbol,
-            "score": round(final_score, 1),
-            "fundamental_score": round(final_score, 1), # Compatibility
             "metrics": {
                 "long_name": self.raw_info.get("longName") or self.ticker_symbol,
                 **formatted_metrics
             },
             "available_metrics": self.available_metrics_count,
             "missing_metrics": self.missing_metrics,
-            "data_confidence": confidence,
-            # Unformatted numbers (decimals, e.g. 0.18 = 18%) for cross-stock comparison
+            "data_completeness": completeness,
+            # Unformatted numbers (decimals, e.g. 0.18 = 18%)
             "raw_values": dict(self.computed_metrics),
             "is_bank": bool(self.is_bank),
             "sector": self.raw_info.get("sector", "Unknown"),
+            "industry": self.raw_info.get("industry", "Unknown"),
+            "data_as_of": self._financials_date(),
+            "source": "yfinance",
         }
 
 def analyze_fundamentals(ticker: str) -> dict:
@@ -272,19 +238,22 @@ def analyze_fundamentals(ticker: str) -> dict:
         analyst.fetch_data()
         analyst.normalize_data()
         analyst.validate_and_compute()
-        return analyst.score_and_aggregate()
+        return analyst.build_result()
     except Exception as e:
         logger.error(f"Critical failure in fundamental pipeline for {ticker}: {e}")
         # Final safety net returning a baseline response instead of crashing
         return {
             "agent": "fundamental",
             "ticker": ticker,
-            "score": 3.0,
-            "fundamental_score": 3.0,
             "metrics": {"long_name": ticker},
+            "raw_values": {},
             "available_metrics": 0,
-            "missing_metrics": ["Pipeline Error"],
-            "data_confidence": "none"
+            "missing_metrics": ["roe", "debt_to_equity", "revenue_growth", "operating_margin", "pe_ratio"],
+            "data_completeness": "none",
+            "sector": "Unknown",
+            "industry": "Unknown",
+            "data_as_of": None,
+            "source": "yfinance",
         }
 
 
