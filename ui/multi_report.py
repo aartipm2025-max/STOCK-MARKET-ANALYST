@@ -18,10 +18,12 @@ def short(ticker: str) -> str:
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def price_history(tickers: tuple, period: str = "6mo") -> pd.DataFrame:
+    from utils.data_quality import cut_to_nse_day, nse_last_trading_day
+    last_td = nse_last_trading_day()
     frames = {}
     for t in tickers:
         try:
-            close = yf.Ticker(t).history(period=period)["Close"]
+            close = cut_to_nse_day(yf.Ticker(t).history(period=period), last_td)["Close"]
             if not close.empty:
                 close.index = close.index.tz_localize(None).normalize()
                 frames[short(t)] = close

@@ -54,6 +54,35 @@ def check_freshness(latest_price_date, last_trading_day) -> dict:
     return {"fresh": False, "checked": True, "note": f"Data may be outdated (last update {lp:%d %b %Y})"}
 
 
+def nse_last_trading_day():
+    """Last NSE trading day with a published bhavcopy, or None if the NSE calendar is unavailable."""
+    from utils import nse_data  # local import: nse_data is heavier and only needed here
+    try:
+        days = nse_data.ensure_bhavcopies()
+    except Exception as e:
+        logger.warning(f"NSE calendar unavailable: {e}")
+        return None
+    return days[0] if days else None
+
+
+def cut_to_nse_day(df, last_td=None):
+    """Drop price rows dated after the last NSE trading day with a published bhavcopy.
+
+    yfinance shows today's (intraday / unconfirmed) row before NSE publishes the official
+    close. Every price shown or used in a check must come from a day NSE has published.
+    last_td: pass it if already known; otherwise it is looked up. If the NSE calendar is
+    unavailable, the frame is returned unchanged (and no price is labelled as NSE-checked)."""
+    if df is None or getattr(df, "empty", True):
+        return df
+    if last_td is None:
+        last_td = nse_last_trading_day()
+    if last_td is None:
+        return df
+    idx = df.index.tz_localize(None) if getattr(df.index, "tz", None) is not None else df.index
+    import pandas as pd
+    return df[idx.normalize() <= pd.Timestamp(_as_date(last_td))]
+
+
 # ── b. cross-check vs NSE ───────────────────────────────────────────────────
 def cross_check_close(ticker: str, on_date, yf_close, nse_close) -> dict:
     d = _as_date(on_date)

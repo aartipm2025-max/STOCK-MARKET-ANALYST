@@ -116,6 +116,47 @@ def test_invalid_llm_claims_fall_back_to_regex(fake_llm):
     assert [p["phrase"] for p in c["pressure"]] == ["sure shot"]
 
 
+# ── pressure phrases: each unique phrase once, no phrase inside a longer one ─
+from utils.compliance import find_pressure_phrases  # noqa: E402
+
+NAHAR_TIP = "NAHARINDUS jaldi lo bhai, target 300 in 3 weeks. 100% sure shot, last chance!!"
+
+
+def _quotes(text, extra=()):
+    return [p["quote"] for p in find_pressure_phrases(text, extra)]
+
+
+def test_repeated_phrase_counted_once():
+    assert _quotes("Guaranteed! guaranteed!! GUARANTEED returns, sure shot, sure shot") == ["Guaranteed", "sure shot"]
+
+
+def test_shorter_phrase_inside_longer_match_not_counted():
+    # LLM returns the long phrase and the parts inside it; regex finds "100%" and "sure shot"
+    q = _quotes(NAHAR_TIP, extra=["100% sure shot", "sure shot", "sure", "last chance!!", "jaldi lo bhai", "jaldi"])
+    assert q == ["jaldi lo bhai", "100% sure shot", "last chance"]
+
+
+def test_regex_only_phrases_in_order():
+    assert _quotes(NAHAR_TIP) == ["jaldi", "100%", "sure shot", "last chance"]
+
+
+def test_overlapping_llm_phrases_in_extract_claims(fake_llm):
+    fake_llm.mode = "polite"
+    fake_llm.claims_json = {"stock_name": "NAHARINDUS", "claimed_return_pct": None, "target_price": 300,
+                            "timeframe_days": 21, "timeframe_text": "3 weeks",
+                            "pressure_phrases": ["jaldi lo", "100% sure shot", "sure shot", "last chance", "Last Chance"]}
+    c = extract_claims(NAHAR_TIP)
+    assert [p["quote"] for p in c["pressure"]] == ["jaldi lo", "100% sure shot", "last chance"]
+
+
+def test_pressure_quotes_shown_on_report(run_graph, fake_llm):
+    fake_llm.mode = "down"
+    _, report = run_graph("TCS guaranteed 40% in 2 weeks, guaranteed! last chance", mode="Tip Check")
+    g = next(f for f in report["red_flags"]["flags"] if f["code"] == "g")
+    assert g["quotes"] == ["guaranteed", "last chance"] and g["evidence"].startswith("2 pressure phrases")
+    assert report["tip"]["quotes"] == ["guaranteed", "last chance"]
+
+
 def test_claims_model_rejects_nonsense():
     with pytest.raises(Exception):
         TipClaims.model_validate({"timeframe_days": -5})

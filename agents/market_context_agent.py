@@ -1,6 +1,6 @@
 import yfinance as yf
 
-from utils.data_quality import check_price_sanity
+from utils.data_quality import check_price_sanity, cut_to_nse_day, nse_last_trading_day
 from utils.logger import get_logger
 
 logger = get_logger("market_context_agent")
@@ -22,8 +22,10 @@ def analyze_market_context(ticker: str) -> dict:
     try:
         stock = yf.Ticker(ticker)
         info = stock.info or {}
-        nifty_change, as_of = _five_day_change(yf.Ticker("^NSEI").history(period="5d"), "^NSEI")
-        stock_change, stock_as_of = _five_day_change(stock.history(period="5d"), ticker)
+        # Only days NSE has published (no unconfirmed intraday row for today)
+        last_td = nse_last_trading_day()
+        nifty_change, as_of = _five_day_change(cut_to_nse_day(yf.Ticker("^NSEI").history(period="10d"), last_td).tail(5), "^NSEI")
+        stock_change, stock_as_of = _five_day_change(cut_to_nse_day(stock.history(period="10d"), last_td).tail(5), ticker)
         return {
             "agent": "market_context",
             "ticker": ticker,

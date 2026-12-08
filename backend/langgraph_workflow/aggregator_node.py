@@ -173,7 +173,8 @@ def build_facts(ticker: str, raw: dict) -> list:
     q = t.get("data_quality") or {}
     cross = q.get("cross_check") or {}
     psrc = "yfinance"
-    if cross.get("checked") and cross.get("match"):
+    # Only claim an NSE match when the exact date of the price shown was cross-checked
+    if cross.get("checked") and cross.get("match") and price_date_checked(q):
         psrc = f"yfinance, matches NSE official close within {T.PRICE_MISMATCH_PCT}%"
     for fact in facts:
         if fact["label"] in PRICE_FACTS:
@@ -181,6 +182,16 @@ def build_facts(ticker: str, raw: dict) -> list:
             if t.get("status") == "mismatch":
                 fact["value"] = dq.MISMATCH_MSG
     return facts
+
+
+def price_date_checked(q: dict) -> bool:
+    """True only if the cross-check date equals the date of the price shown."""
+    cross = (q or {}).get("cross_check") or {}
+    try:
+        return (cross.get("date") is not None and q.get("price_date") is not None
+                and dq._as_date(cross["date"]) == dq._as_date(q["price_date"]))
+    except Exception:
+        return False
 
 
 PRICE_FACTS = {"Last closing price", "12-month price range", "Price change over 12 months", "50-day average price",

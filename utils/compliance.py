@@ -197,13 +197,42 @@ PRESSURE_PATTERNS = [
 _PRESSURE_RE = [(name, re.compile(p, re.IGNORECASE)) for name, p in PRESSURE_PATTERNS]
 
 
-def find_pressure_phrases(text: str) -> list:
-    """Return [{"phrase": canonical, "quote": exact text}] for every pressure phrase in a tip."""
-    out = []
+def _norm(s: str) -> str:
+    return " ".join((s or "").lower().split())
+
+
+def find_pressure_phrases(text: str, extra=()) -> list:
+    """Return [{"phrase": canonical, "quote": exact text}] for the pressure phrases in a tip,
+    in the order they appear.
+
+    extra: phrases another extractor (the LLM) found; used only if they occur in the text.
+    Counting rules:
+      - each unique phrase counts once, however often it is repeated
+      - a match that sits inside a longer match is not counted ("sure shot" inside "100% sure shot")
+    """
+    text = text or ""
+    low = text.lower()
+    spans = []  # (start, end, canonical name)
     for name, rx in _PRESSURE_RE:
-        m = rx.search(text or "")
-        if m:
-            out.append({"phrase": name, "quote": m.group(0)})
+        spans += [(m.start(), m.end(), name) for m in rx.finditer(text)]
+    for p in extra or ():
+        p = (p or "").strip(" \t\n.,;:!?\"'")
+        if not p:
+            continue
+        i = low.find(p.lower())
+        while i >= 0:
+            spans.append((i, i + len(p), _norm(p)))
+            i = low.find(p.lower(), i + 1)
+    # drop any match contained in a strictly longer match
+    keep = [s for s in spans
+            if not any(o[0] <= s[0] and s[1] <= o[1] and (o[1] - o[0]) > (s[1] - s[0]) for o in spans)]
+    out, seen = [], set()
+    for start, end, name in sorted(keep):
+        quote = text[start:end]
+        if _norm(name) in seen or _norm(quote) in seen:
+            continue
+        seen.update({_norm(name), _norm(quote)})
+        out.append({"phrase": name, "quote": quote})
     return out
 
 

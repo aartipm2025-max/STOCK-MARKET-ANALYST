@@ -135,13 +135,8 @@ def extract_claims(text: str) -> dict:
         for k in ("stock_name", "claimed_return_pct", "target_price", "timeframe_days", "timeframe_text"):
             if llm.get(k) is not None:
                 claims[k] = llm[k]
-    phrases = find_pressure_phrases(text)
-    seen = {p["phrase"].lower() for p in phrases}
-    for p in (llm or {}).get("pressure_phrases", []):
-        if p and p.lower() not in seen and p.lower() in (text or "").lower():
-            phrases.append({"phrase": p.lower(), "quote": p})
-            seen.add(p.lower())
-    claims["pressure"] = phrases
+    # regex + LLM phrases merged by position: each unique phrase once, no phrase inside a longer one
+    claims["pressure"] = find_pressure_phrases(text, extra=(llm or {}).get("pressure_phrases", []))
     claims["method"] = method
     return claims
 

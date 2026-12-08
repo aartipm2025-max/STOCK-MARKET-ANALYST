@@ -8,7 +8,7 @@ import pytest
 from agents import technical_agent
 from utils import data_quality as dq
 from utils import nse_data
-from tests.conftest import trading_days
+from tests.conftest import TODAY, trading_days
 
 
 # ── a. freshness ────────────────────────────────────────────────────────────
@@ -140,6 +140,63 @@ def test_technical_agent_zero_volume_not_available(nse_dir, log_dir, monkeypatch
     _patch(monkeypatch, _price_frame(trading_days(70), zero_last_volume=True))
     out = technical_agent.analyze_technicals("RELIANCE.NS")
     assert out["status"] == "data not available" and out["indicators"]["current_price"] is None
+
+
+# ── price-date cut-off: never use a day NSE has not published ───────────────
+def _with_unpublished_today(close_today=1100.0):
+    """70 published NSE trading days at 1000, plus a yfinance row for today (no bhavcopy yet)."""
+    df = _price_frame(trading_days(70))
+    today = pd.Timestamp(TODAY)
+    extra = df.iloc[[-1]].copy()
+    extra.index = pd.DatetimeIndex([today])
+    for c in ("Open", "High", "Low", "Close", "Adj Close"):
+        extra[c] = close_today
+    return pd.concat([df, extra])
+
+
+def test_cut_to_nse_day_drops_unpublished_rows():
+    df = _with_unpublished_today()
+    last_td = trading_days(1)[0]
+    out = dq.cut_to_nse_day(df, last_td)
+    assert out.index[-1].date() == last_td and len(out) == len(df) - 1
+
+
+def test_technical_agent_ignores_unpublished_day(nse_dir, log_dir, monkeypatch):
+    # yfinance has today's row at 1100 (+10%), NSE has published only up to yesterday (1000)
+    _patch(monkeypatch, _with_unpublished_today(1100.0))
+    out = technical_agent.analyze_technicals("RELIANCE.NS")
+    last_td = trading_days(1)[0]
+    q = out["data_quality"]
+    assert out["status"] == "ok"
+    assert out["indicators"]["current_price"] == 1000.0          # not today's 1100
+    assert q["price_date"] == last_td and q["cross_check"]["date"] == last_td
+    assert out["latest_data_date"] == last_td.strftime("%d %B %Y")
+    # claim-vs-history (check f) uses the same cut-off: a flat 1000 series has no rise at all
+    assert out["history"]["max_rise_by_window"]["5"] == 0.0
+
+
+def _report_price_source(run_graph, fake_llm, monkeypatch, data_quality):
+    from backend.langgraph_workflow import graph as graph_mod
+    from tests.conftest import TECH
+    t = dict(TECH["TCS.NS"], data_quality=data_quality)
+    monkeypatch.setattr(graph_mod, "analyze_technicals", lambda x: t)
+    fake_llm.mode = "down"
+    _, report = run_graph("TCS")
+    return {f["label"]: f["source"] for f in report["stocks"]["TCS.NS"]["facts"]}["Last closing price"]
+
+
+def test_nse_match_label_only_when_price_date_was_checked(run_graph, fake_llm, monkeypatch):
+    d = trading_days(1)[0]
+    ok = {"cross_check": {"checked": True, "match": True, "diff_pct": 0.0, "date": d}, "price_date": d}
+    assert "matches NSE official close" in _report_price_source(run_graph, fake_llm, monkeypatch, ok)
+
+
+def test_no_nse_match_label_when_dates_differ(run_graph, fake_llm, monkeypatch):
+    # price shown is for today, cross-check ran on the previous day -> must not claim an NSE match
+    d = trading_days(1)[0]
+    stale = {"cross_check": {"checked": True, "match": True, "diff_pct": 0.0, "date": d}, "price_date": TODAY}
+    src = _report_price_source(run_graph, fake_llm, monkeypatch, stale)
+    assert "matches NSE" not in src and src == "yfinance"
 
 
 def test_mismatch_shown_on_report(run_graph, fake_llm, monkeypatch):

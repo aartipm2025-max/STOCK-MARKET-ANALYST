@@ -48,12 +48,11 @@ def analyze_technicals(ticker: str) -> dict:
         # Unadjusted closes match the exchange's published close; 'Adj Close' is used only for history rises
         df = stock.history(period=f"{T.HISTORY_YEARS}y", auto_adjust=False)
 
-        if df.empty or len(df) < 20:
+        if df.empty:
             return _unavailable(ticker, "Not enough price history to compute indicators")
-
         if df.index.tz is not None:
             df.index = df.index.tz_localize(None)
-        latest_day = df.index[-1].date()
+        df.index = df.index.normalize()
 
         # ── data quality: freshness, sanity, NSE cross-check ──
         trading_days = []
@@ -62,6 +61,12 @@ def analyze_technicals(ticker: str) -> dict:
         except Exception as e:
             logger.warning(f"NSE calendar unavailable: {e}")
         last_td = trading_days[0] if trading_days else None
+        # Never use a yfinance row for a day NSE has not published yet (today before the bhavcopy).
+        # Everything below (price shown, indicators, claim-vs-history) uses this cut-off.
+        df = dq.cut_to_nse_day(df, last_td) if last_td else df
+        if df.empty or len(df) < 20:
+            return _unavailable(ticker, "Not enough price history to compute indicators")
+        latest_day = df.index[-1].date()
         fresh = dq.check_freshness(latest_day, last_td)
         recent = df.tail(T.VOLUME_LONG_DAYS)
         sanity = dq.check_price_sanity(recent["Close"].tolist(), recent["Volume"].tolist(),
@@ -71,7 +76,7 @@ def analyze_technicals(ticker: str) -> dict:
         if last_td is not None and pd.Timestamp(last_td) in df.index:
             cross = dq.cross_check_close(ticker, last_td, float(df.loc[pd.Timestamp(last_td), "Close"]),
                                          nse_data.nse_close_on(ticker, last_td))
-        quality = {"freshness": fresh, "sanity": sanity, "cross_check": cross,
+        quality = {"freshness": fresh, "sanity": sanity, "cross_check": cross, "price_date": latest_day,
                    "last_nse_trading_day": last_td.strftime("%d %B %Y") if last_td else None}
 
         if not sanity["ok"]:
