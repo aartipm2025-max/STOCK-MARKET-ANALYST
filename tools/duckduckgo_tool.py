@@ -5,27 +5,15 @@ except ImportError:  # pragma: no cover - legacy fallback
     from duckduckgo_search import DDGS
 
 
-def get_recent_news(query: str, max_results: int = 15) -> list:
-    """Fetch recent news articles based on a search query using DuckDuckGo."""
-    try:
-        ddgs = DDGS()
-        # Try news search first
-        try:
-            news_results = list(ddgs.news(query, max_results=max_results) or [])
-            if news_results:
-                return news_results
-        except Exception:
-            pass
+def get_recent_news(query: str, max_results: int = 15, timelimit: str = "m") -> list:
+    """Fetch recent news articles with DuckDuckGo news search.
 
-        # Fallback to general text search if news is empty or fails
-        results = []
-        for r in ddgs.text(query, max_results=max_results) or []:
-            results.append({
-                "title": r.get("title"),
-                "body": r.get("body"),
-                "url": r.get("href"),
-            })
-        return results
+    timelimit: 'd' / 'w' / 'm' / 'y' (search-side filter; not strict, so callers must
+    still drop old or undated articles). Only the news search is used: general web
+    results carry no publication date, so their freshness cannot be verified.
+    """
+    try:
+        return list(DDGS().news(query, max_results=max_results, timelimit=timelimit) or [])
     except Exception as e:
         print(f"Error fetching news for {query}: {e}")
         return []

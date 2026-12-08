@@ -1,69 +1,77 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
+from config import thresholds as T
 from tools.duckduckgo_tool import get_recent_news
 from models.sentiment_model import analyze_news_sentiment
 
+SOURCE = "public news (DuckDuckGo news search)"
 
-def _headline(item: dict) -> dict:
-    """Quoted source text: shown exactly as published, with source and date. Never scrubbed."""
-    raw_date = item.get("date") or ""
+
+def _published(item: dict):
+    """Publication datetime (UTC) of a news item, or None if missing / unparseable."""
+    raw = item.get("date")
+    if not raw:
+        return None
     try:
-        date = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00")).strftime("%d %b %Y")
+        d = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
     except ValueError:
-        date = str(raw_date)[:10] or None
+        return None
+
+
+def _headline(item: dict, published) -> dict:
+    """Quoted source text: shown exactly as published, with source and date. Never scrubbed."""
     return {
         "title": (item.get("title") or "").strip(),
-        "source": item.get("source") or "web search",
-        "date": date,
+        "source": item.get("source") or "news search",
+        "date": published.strftime("%d %b %Y"),
         "url": item.get("url") or item.get("href"),
     }
 
 
-def _is_date(text) -> bool:
-    try:
-        datetime.strptime(str(text), "%d %b %Y")
-        return True
-    except ValueError:
-        return False
+def fresh_news(items: list, now: datetime = None, days: int = T.NEWS_WINDOW_DAYS) -> list:
+    """Keep only items published within the last `days` days. Undated items are dropped."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    out = []
+    for it in items or []:
+        p = _published(it)
+        if p is not None and cutoff <= p <= now + timedelta(days=1):
+            out.append((it, p))
+    return out
 
 
 def analyze_sentiment(ticker: str) -> dict:
-    """News Sentiment Agent: counts positive / neutral / negative recent headlines (no score)."""
+    """News Sentiment Agent: counts positive / neutral / negative headlines from the last 30 days (no score)."""
     fetched_on = datetime.now().strftime("%d %B %Y")
-    query = f"{ticker} stock news last 7 days"
-    news_items = get_recent_news(query, max_results=8)
+    news_items = get_recent_news(f"{ticker} stock news", max_results=10)
+    kept = fresh_news(news_items)
 
-    # If no results and it's an Indian ticker, try without the .NS suffix
-    if not news_items and ticker.endswith(".NS"):
-        clean_ticker = ticker.replace(".NS", "")
-        fallback_query = f"{clean_ticker} stock news India"
-        print(f"No news for {ticker}, trying fallback: {fallback_query}")
-        news_items = get_recent_news(fallback_query, max_results=8)
+    if not kept and ticker.endswith(".NS"):
+        fallback = get_recent_news(f"{ticker.replace('.NS', '')} share news India", max_results=10)
+        kept = fresh_news(fallback)
 
-    if not news_items:
-        return {
-            "agent": "sentiment",
-            "ticker": ticker,
-            "articles": 0,
-            "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
-            "summary": None,
-            "headlines": [],
-            "fetched_on": fetched_on,
-            "source": "public news (DuckDuckGo search)",
-        }
-
-    analysis = analyze_news_sentiment(ticker, news_items)
-    parsed = [_headline(i) for i in news_items]
-    headlines = [h for h in parsed[:5] if h["title"]]
-    # The search does not reliably limit by date, so report the actual date range of what was found
-    dated = sorted(datetime.strptime(h["date"], "%d %b %Y") for h in parsed if _is_date(h["date"]))
-    date_range = (f"{dated[0]:%d %b %Y} to {dated[-1]:%d %b %Y}" if len(dated) > 1
-                  else f"{dated[0]:%d %b %Y}" if dated else None)
-
-    return {
+    base = {
         "agent": "sentiment",
         "ticker": ticker,
-        "articles": len(news_items),
+        "window_days": T.NEWS_WINDOW_DAYS,
+        "fetched_on": fetched_on,
+        "source": SOURCE,
+        "status": "ok",
+    }
+    if not kept:
+        return {**base, "articles": 0, "classified": False,
+                "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
+                "summary": None, "headlines": [], "article_dates": None,
+                "note": f"No news found in the last {T.NEWS_WINDOW_DAYS} days"}
+
+    kept.sort(key=lambda x: x[1], reverse=True)
+    items = [it for it, _ in kept]
+    analysis = analyze_news_sentiment(ticker, items)
+    dates = [p for _, p in kept]
+    return {
+        **base,
+        "articles": len(items),
         "sentiment_breakdown": {
             "positive": analysis.get("positive", 0),
             "neutral": analysis.get("neutral", 0),
@@ -71,8 +79,8 @@ def analyze_sentiment(ticker: str) -> dict:
         },
         "classified": analysis.get("classified", False),
         "summary": analysis.get("summary"),  # LLM-written, already scrubbed (None if dropped)
-        "headlines": headlines,
-        "article_dates": date_range,
-        "fetched_on": fetched_on,
-        "source": "public news (DuckDuckGo search)",
+        "headlines": [h for h in (_headline(it, p) for it, p in kept[:5]) if h["title"]],
+        "article_dates": (f"{min(dates):%d %b %Y} to {max(dates):%d %b %Y}" if len(dates) > 1
+                          else f"{dates[0]:%d %b %Y}"),
+        "latest_article": max(dates).strftime("%d %B %Y"),
     }

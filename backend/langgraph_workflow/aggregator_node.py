@@ -14,7 +14,11 @@ import json
 from langchain_core.prompts import PromptTemplate
 
 from backend.langgraph_workflow.comparison import build_multi_stock_report, company_name, short, num
-from utils.compliance import DISCLAIMER, LLM_RULES, refusal_message, scrub_llm_text
+from backend.langgraph_workflow.tip_check import TOTAL_CHECKS, describe_claims, tip_questions
+from config import thresholds as T
+from utils import data_quality as dq
+from utils import nse_data
+from utils.compliance import DISCLAIMER, LLM_RULES, NO_FLAGS_CAVEAT, refusal_message, scrub_llm_text
 from utils.llm_utils import invoke_with_failover, extract_json
 from utils.logger import get_logger
 
@@ -132,6 +136,11 @@ def build_facts(ticker: str, raw: dict) -> list:
                        (f"Share price divided by yearly profit per share: you pay about {cur}{pe:.1f} for every {cur}1 of "
                         "yearly profit. What counts as high or low differs a lot by sector.") if pe is not None else
                        "Share price divided by yearly profit per share.", "yfinance", fdate))
+    mc = num(f.get("market_cap"))
+    facts.append(_fact("Market cap", NOT_AVAILABLE if mc is None else f"{cur}{mc / 1e7:,.0f} crore",
+                       "Total value of all the company's shares (share price x number of shares). Under "
+                       f"{cur}{T.MICRO_CAP_RS / 1e7:,.0f} crore is called micro-cap here.", "yfinance",
+                       t.get("latest_data_date")))
 
     # Market context (yfinance)
     sc, nc = num(m.get("stock_change_5d_pct")), num(m.get("nifty_change_5d_pct"))
@@ -140,11 +149,13 @@ def build_facts(ticker: str, raw: dict) -> list:
                        "The Nifty 50 is an index of 50 large Indian companies; it shows how the overall market moved.",
                        "yfinance", m.get("as_of") or pdate))
 
-    # News (public news)
+    # News (public news, last 30 days only)
     n = s.get("articles", 0) or 0
     b = s.get("sentiment_breakdown") or {}
-    if not n:
-        news_val = "No news articles found"
+    if s.get("status") != "ok":
+        news_val = NOT_AVAILABLE
+    elif not n:
+        news_val = f"No news found in the last {T.NEWS_WINDOW_DAYS} days"
     elif s.get("classified"):
         counted = b.get("positive", 0) + b.get("neutral", 0) + b.get("negative", 0)
         news_val = (f"{n} articles: {b.get('positive', 0)} positive, {b.get('neutral', 0)} neutral, {b.get('negative', 0)} negative"
@@ -153,11 +164,57 @@ def build_facts(ticker: str, raw: dict) -> list:
         news_val = f"{n} articles found; tone could not be classified (AI model unavailable)"
     if n and s.get("article_dates"):
         news_val += f" (articles dated {s['article_dates']})"
-    facts.append(_fact("Recent news (web search)", news_val,
+    facts.append(_fact(f"News in the last {T.NEWS_WINDOW_DAYS} days", news_val,
                        "Tone of the headlines (good or bad news for the company), classified by an AI model. "
-                       "It describes the news, not the stock. Check the article dates: some may be old.",
+                       "It describes the news, not the stock.",
                        "public news", s.get("fetched_on")))
+
+    # Data quality: label the price source, hide prices that failed the NSE cross-check
+    q = t.get("data_quality") or {}
+    cross = q.get("cross_check") or {}
+    psrc = "yfinance"
+    # Only claim an NSE match when the exact date of the price shown was cross-checked
+    if cross.get("checked") and cross.get("match") and price_date_checked(q):
+        psrc = f"yfinance, matches NSE official close within {T.PRICE_MISMATCH_PCT}%"
+    for fact in facts:
+        if fact["label"] in PRICE_FACTS:
+            fact["source"] = psrc
+            if t.get("status") == "mismatch":
+                fact["value"] = dq.MISMATCH_MSG
     return facts
+
+
+def price_date_checked(q: dict) -> bool:
+    """True only if the cross-check date equals the date of the price shown."""
+    cross = (q or {}).get("cross_check") or {}
+    try:
+        return (cross.get("date") is not None and q.get("price_date") is not None
+                and dq._as_date(cross["date"]) == dq._as_date(q["price_date"]))
+    except Exception:
+        return False
+
+
+PRICE_FACTS = {"Last closing price", "12-month price range", "Price change over 12 months", "50-day average price",
+               "200-day average price", "RSI (Relative Strength Index)", "MACD", "Trading volume"}
+
+
+def data_notes(raw: dict) -> list:
+    """Data-quality messages shown next to the stock (freshness, NSE mismatch, failed sanity checks)."""
+    t, f = raw.get("t") or {}, raw.get("f") or {}
+    q = t.get("data_quality") or {}
+    notes = []
+    fresh = q.get("freshness") or {}
+    if fresh.get("note"):
+        notes.append(fresh["note"])
+    cross = q.get("cross_check") or {}
+    if t.get("status") == "mismatch":
+        notes.append(f"{dq.MISMATCH_MSG}: yfinance and the NSE official close for {cross.get('date')} differ by "
+                     f"{cross.get('diff_pct')}%, so prices are not shown")
+    for p in (q.get("sanity") or {}).get("problems", []):
+        notes.append(f"Price data not shown ({p})")
+    if f.get("ratio_problems"):
+        notes.append("Some company ratios looked impossible and are shown as data not available")
+    return notes
 
 
 def build_signals(raw: dict) -> list:
@@ -239,8 +296,8 @@ def build_signals(raw: dict) -> list:
             add("News", f"Recent news tone was mostly negative ({neg} of {total} headlines).", -1, "news", "mostly negative news")
         else:
             add("News", f"Recent news tone was mixed or neutral ({pos} positive, {neg} negative of {total}).", 0, "news")
-    elif not n:
-        add("News", "No recent news found.", 0, "news")
+    elif not n and s.get("status") == "ok":
+        add("News", f"No news found in the last {T.NEWS_WINDOW_DAYS} days.", 0, "news")
 
     sc, nc = num(m.get("stock_change_5d_pct")), num(m.get("nifty_change_5d_pct"))
     if sc is not None and nc is not None:
@@ -312,15 +369,20 @@ def build_questions(raw: dict, disagreements: list) -> list:
     return picked[:3]
 
 
-def build_stock_report(agg: dict) -> dict:
-    """Neutral per-stock report from raw agent data. Always works without an LLM."""
+def build_stock_report(agg: dict, supervision: dict = None) -> dict:
+    """Neutral per-stock report (Nifty 100, full analysis). Always works without an LLM.
+    The supervisor's rule-based conflicts are used for "Where signals disagree" when available."""
     ticker = agg["ticker"]
     raw = agg.get("raw_metrics") or {}
     f, t, s, m = (raw.get(k) or {} for k in ("f", "t", "s", "m"))
     signals = build_signals(raw)
-    disagreements = find_disagreements(signals)
+    if supervision is not None:
+        disagreements = [x["text"] for x in supervision.get("conflicts", [])]
+    else:
+        disagreements = find_disagreements(signals)
     return {
         "ticker": ticker,
+        "universe": "nifty100",
         "name": company_name(agg),
         "sector": f.get("sector") or m.get("sector") or "Unknown",
         "industry": f.get("industry") or "Unknown",
@@ -329,6 +391,7 @@ def build_stock_report(agg: dict) -> dict:
             "financials": f.get("data_as_of") or "date not reported",
             "news": s.get("fetched_on") or "date not reported",
         },
+        "data_notes": data_notes(raw),
         "facts": build_facts(ticker, raw),
         "signals": [{"agent": x["agent"], "text": x["text"]} for x in signals],
         "disagreements": disagreements,
@@ -337,6 +400,74 @@ def build_stock_report(agg: dict) -> dict:
         "headlines": s.get("headlines") or [],     # quoted source text, shown verbatim
         "missing": f.get("missing_metrics") or [],
     }
+
+
+OUTSIDE_MSG = "This stock is outside the 100 largest NSE companies we cover"
+NOT_FOUND_MSG = "Stock not found on NSE"
+
+
+def build_outside_report(ticker: str, checks: dict, s: dict, supervision: dict = None) -> dict:
+    """Stock on NSE but outside the Nifty 100: no analysis, only checks from NSE official data and lists."""
+    s = s or {}
+    snap = nse_data.latest_snapshot("nifty100")[1]
+    return {
+        "ticker": ticker,
+        "universe": "nse_other",
+        "name": nse_data.company_name_from_lists(ticker) or short(ticker),
+        "sector": "Unknown",
+        "coverage_note": OUTSIDE_MSG,
+        "coverage_detail": (f"Full analysis covers only the Nifty 100 (NSE list dated {snap:%d %b %Y}). For this stock "
+                            "the tool can only run the checks below, from NSE official data and NSE lists. "
+                            "Fundamentals, market cap and the 5-year history are data not available - outside Nifty 100.")
+                           if snap else OUTSIDE_MSG,
+        "checks": checks or {},
+        "disagreements": [x["text"] for x in (supervision or {}).get("conflicts", [])],
+        "data_dates": {"prices": (checks or {}).get("flags", [{}])[0].get("date") or "date not reported",
+                       "financials": "data not available - outside Nifty 100",
+                       "news": s.get("fetched_on") or "date not reported"},
+        "headlines": s.get("headlines") or [],
+        "news_summary": s.get("summary"),
+    }
+
+
+def build_not_found_report(ticker: str) -> dict:
+    return {"ticker": ticker, "universe": "not_found", "name": short(ticker), "message": NOT_FOUND_MSG,
+            "data_dates": {}}
+
+
+def red_flag_summary(checks: dict) -> dict:
+    found, checked, total = checks.get("found", 0), checks.get("checked", 0), checks.get("total", TOTAL_CHECKS)
+    headline = f"Red flags found: {found} of {total} checked"
+    if checked < total:
+        headline = (f"Red flags found: {found} of {checked} checked ({total - checked} of {total} checks could not run: "
+                    "data not available)")
+    return {**checks, "headline": headline}
+
+
+def build_tip_report(state: dict, stock: dict) -> dict:
+    claims = state.get("tip_claims") or {}
+    ticker = state["tickers"][0]
+    checks = (state.get("checks") or {}).get(ticker)
+    sup = ((state.get("supervisor") or {}).get("per_stock") or {}).get(ticker) or {}
+    report = {
+        "mode": "tip_check",
+        "disclaimer": DISCLAIMER,
+        "notice": None,
+        "order": [ticker],
+        "stocks": {ticker: stock},
+        "summary": None,
+        "tip": {"claims": describe_claims(claims), "quotes": [p["quote"] for p in claims.get("pressure", [])],
+                "extracted_by": "AI model, validated" if claims.get("method") == "llm" else "rules (AI unavailable)"},
+        "caveat": NO_FLAGS_CAVEAT,
+    }
+    if stock.get("universe") == "not_found":
+        report["red_flags"] = None
+        report["questions"] = tip_questions({})
+        return report
+    report["red_flags"] = red_flag_summary(checks or {"flags": [], "found": 0, "checked": 0, "total": TOTAL_CHECKS})
+    report["claim_vs_evidence"] = [x["text"] for x in sup.get("claim_vs_evidence", [])]
+    report["questions"] = tip_questions(checks or {})
+    return report
 
 
 # ── optional LLM summary ────────────────────────────────────────────────────
@@ -380,7 +511,7 @@ def _message(text: str, notice=None) -> dict:
 
 
 def summarize_results(state: dict) -> dict:
-    """Aggregator & report generator: neutral sections for single / compare / portfolio."""
+    """Aggregator & report generator: neutral sections for Tip Check / single / compare / portfolio."""
     intent = state.get("intent", "")
     tickers = state.get("tickers", [])
     refused = bool(state.get("advice_refused"))
@@ -391,6 +522,9 @@ def summarize_results(state: dict) -> dict:
                         "(e.g. RELIANCE).", refusal_message([]) if refused else None)
     if intent == "error_general":
         return _message(f"System error: {state.get('error', 'Unknown')}", refusal_message([]) if refused else None)
+    if intent == "tip_no_stock":
+        return _message("No stock name was found in the tip. Paste it again with the stock's name, or type the NSE "
+                        "symbol (e.g. RELIANCE).")
     if not tickers:
         if refused:
             return _message("No stock name was found in your question.", refusal_message([]))
@@ -399,17 +533,27 @@ def summarize_results(state: dict) -> dict:
         return _message("No stock could be identified from your query. Type a company name or NSE symbol, "
                         "e.g. Reliance or TCS vs Infosys.")
 
+    universe = state.get("universe") or {}
     fundamental = state.get("fundamental_data", {})
     technical = state.get("technical_data", {})
     sentiment = state.get("sentiment_data", {})
     market_context = state.get("context_data", {})
     portfolio = state.get("portfolio_data", {})
+    checks = state.get("checks") or {}
+    supervision = ((state.get("supervisor") or {}).get("per_stock")) or {}
 
-    aggregation_results = []
+    aggregation_results, stocks = [], {}
     for ticker in tickers:
+        u = universe.get(ticker, "nifty100")
+        if u == "not_found":
+            stocks[ticker] = build_not_found_report(ticker)
+            continue
+        if u == "nse_other":
+            stocks[ticker] = build_outside_report(ticker, checks.get(ticker), sentiment.get(ticker), supervision.get(ticker))
+            continue
         a = {
             "ticker": ticker,
-            "analysis_date": technical.get(ticker, {}).get("latest_data_date", "Unknown"),
+            "analysis_date": (technical.get(ticker) or {}).get("latest_data_date", "Unknown"),
             "raw_metrics": {
                 "f": fundamental.get(ticker),
                 "t": technical.get(ticker),
@@ -419,8 +563,15 @@ def summarize_results(state: dict) -> dict:
         }
         a["name"] = company_name(a)
         aggregation_results.append(a)
+        stocks[ticker] = build_stock_report(a, supervision.get(ticker) if supervision else None)
 
-    stocks = {a["ticker"]: build_stock_report(a) for a in aggregation_results}
+    aggregated_data = aggregation_results + [{"ticker": t, "universe": universe.get(t)} for t in tickers
+                                             if universe.get(t) in ("nse_other", "not_found")]
+
+    if intent == "tip_check":
+        report = build_tip_report(state, stocks[tickers[0]])
+        return {"final_analysis": json.dumps(report, default=str, ensure_ascii=False), "aggregated_data": aggregated_data}
+
     names = [stocks[t]["name"] for t in tickers]
     report = {
         "mode": "single",
@@ -430,12 +581,14 @@ def summarize_results(state: dict) -> dict:
         "stocks": stocks,
         "summary": None,
     }
-
-    if intent in ("comparison", "portfolio") and len(aggregation_results) > 1:
+    if intent in ("comparison", "portfolio") and len(tickers) > 1:
         logger.info(f"Building neutral {intent} report for {tickers}")
-        report.update(build_multi_stock_report(intent, aggregation_results, stocks, portfolio))
-    else:
+        if aggregation_results:
+            report.update(build_multi_stock_report(intent, aggregation_results, stocks, portfolio))
+        else:
+            report.update({"mode": intent, "table": [], "column_guide": {}, "differences": [], "summary": None})
+        report["outside"] = [t for t in tickers if universe.get(t) in ("nse_other", "not_found")]
+    elif stocks[tickers[0]].get("universe") == "nifty100":
         report["summary"] = llm_stock_summary(stocks[tickers[0]])
 
-    return {"final_analysis": json.dumps(report, default=str, ensure_ascii=False),
-            "aggregated_data": aggregation_results}
+    return {"final_analysis": json.dumps(report, default=str, ensure_ascii=False), "aggregated_data": aggregated_data}

@@ -31,6 +31,74 @@ Users type a natural language query, e.g. _"Reliance"_, _"TCS vs Infosys"_ or _"
 
 ---
 
+## Tip Check
+
+The first tab. Paste the tip you received (or just a stock name). The app shows **what the tip claims** next to **what the data shows**, as 7 red-flag checks. Each check shows its number, data source, data date, the threshold used and one plain line of explanation. A check is never guessed: when data is missing it says _"data not available"_.
+
+**Privacy:** phone numbers, links, @handles and emails are removed from the tip before it reaches the LLM, the logs or the app state. The raw tip is never stored.
+
+**Claims extracted:** stock named, claimed gain or target price, timeframe, and pressure phrases (English + Hinglish, e.g. _guaranteed_, _last chance_, _jaldi lo_). Each unique pressure phrase is counted once, a phrase inside a longer match is not counted (_sure shot_ inside _100% sure shot_), and every phrase is quoted on screen. The LLM output is validated with pydantic; a regex extractor is the fallback.
+
+### Universe rule
+
+| Stock | What is checked |
+|---|---|
+| **Nifty 100** | Full analysis (all 5 agents) + all 7 checks |
+| **Other NSE main-board or SME stock** | Checks a-e and g, from NSE's official bhavcopy and the NSE lists only. Check f and market cap show _"data not available - outside Nifty 100"_ |
+| **Not on any NSE list** | _"Stock not found on NSE"_ |
+
+### The 7 checks
+
+Thresholds are **starting defaults, to be tuned with evals**. They are not validated cut-offs. All of them live in `config/thresholds.py`, and each value is shown next to its check on screen.
+
+| Check | Shown as found when | Data source |
+|---|---|---|
+| a. Price spike | rise over 21 trading days above 25% | NSE bhavcopy (yfinance fallback, Nifty 100 only) |
+| b. Volume spike | 5-day average volume at least 3x the 3-month (63-day) average | NSE bhavcopy (yfinance fallback, Nifty 100 only) |
+| c. Spike with no recent news | (a) or (b) found and no news in the last 30 days | NSE bhavcopy + public news (DuckDuckGo) |
+| d. Micro-cap or thinly traded | market cap under ₹1,000 crore OR 20-day average traded value under ₹1 crore | yfinance (market cap, Nifty 100 only) + NSE bhavcopy (traded value) |
+| e. Exchange surveillance or SME | on the NSE ASM or GSM list, or SME-listed | NSE ASM / GSM / SME list files in `data/` |
+| f. Claim vs 5-year history | claimed return above the stock's biggest rise over the same length of time in the last 5 years | yfinance (5-year prices), Nifty 100 only |
+| g. Pressure language | at least 1 urgency or certainty phrase | the tip text |
+
+A **supervisor node** (all modes) checks completeness with one retry, flags rule-based conflicts between agents, and writes a JSON decision log to `logs/supervisor.log`.
+
+### Data quality
+
+- **Freshness:** the latest price date must equal the last NSE trading day (the newest published bhavcopy, so weekends and holidays need no calendar). Otherwise: _"Data may be outdated (last update <date>)"_.
+- **Cross-check:** the yfinance close is compared with the NSE bhavcopy close for the same day. A difference above 0.5% hides the price (_"Data mismatch with NSE"_) and is logged to `logs/data_quality.log`.
+  - **Measured:** all 100 Nifty 100 stocks matched within 0.5% on 07 Dec 2026 and on 04 Dec 2026 (100/100 both days, largest difference 0.0000%). Re-run with `python scripts/crosscheck_nifty100.py [YYYY-MM-DD]`.
+- **Price-date cut-off:** prices are used only up to the last NSE trading day with a published bhavcopy. Before NSE publishes today's file, yfinance's row for today is ignored everywhere (prices shown, indicators, charts, check f). A price is labelled _"matches NSE official close"_ only when that exact date was cross-checked.
+- **Sanity:** zero or negative prices, zero volume, more than 3 missing trading days, or impossible ratios → _"data not available"_.
+
+### Data snapshots
+
+| File | Contents | Snapshot date |
+|---|---|---|
+| `data/nifty100_<date>.csv` | Nifty 100 constituents (100 symbols) | 08 Dec 2026 |
+| `data/nse_equity_list_<date>.csv` | NSE main-board equities (2,642 symbols) | 08 Dec 2026 |
+| `data/nse_sme_<date>.csv` | NSE SME (Emerge) equities (584 symbols) | 08 Dec 2026 |
+| `data/cache/bhavcopy/` (gitignored) | last 65 NSE trading days of official end-of-day prices | 01 Sep 2026 to 07 Dec 2026 |
+| `data/nse_asm_<date>.csv`, `data/nse_gsm_<date>.csv` | NSE ASM / GSM surveillance lists | **not yet added**: check e shows ASM / GSM as _"Not checked (list file not available)"_ |
+
+The app always uses the newest dated file and shows its date on screen. A list older than 7 days carries _"NSE list dated <date> - may be outdated"_.
+
+### How to refresh
+
+```bash
+python scripts/refresh_nse_data.py
+```
+
+This downloads the three lists from NSE's public archive (dated with today's date) and tops up the bhavcopy cache. The first full cache download takes about 18 minutes; a top-up takes a few minutes. Today's bhavcopy is published after market close, so before then the last trading day is the previous one. Remove the older dated list files afterwards (`git rm data/<prefix>_<old date>.csv`) so only the current snapshot is in git.
+
+NSE serves the ASM / GSM lists only to a browser session, so they are downloaded by hand: nseindia.com → Market Data → Surveillance → ASM / GSM → Download CSV, saved as `data/nse_asm_<date>.csv` and `data/nse_gsm_<date>.csv`.
+
+### Next iteration
+
+- **Promoter-selling flag:** flag when promoters have sold shares recently (from NSE / BSE shareholding and insider-trading disclosures), shown with the same number, source and date format.
+
+---
+
 ## System Architecture
 
 ```
@@ -202,13 +270,24 @@ STOCK MARKET ANALYST/
 │       ├── graph.py             # LangGraph StateGraph builder
 │       ├── master_node.py       # Advice guard + intent classifier + ticker resolver
 │       ├── aggregator_node.py   # Neutral per-stock sections + optional LLM summary
+│       ├── supervisor_node.py   # Completeness, conflicts, claim vs evidence, decision log
+│       ├── tip_check.py         # Tip claims + the 7 red-flag checks
 │       └── comparison.py        # Compare table / portfolio concentration facts
 ├── tools/
 │   ├── yahoo_finance_tool.py    # yfinance wrapper
 │   └── duckduckgo_tool.py       # News fetcher
 ├── models/
 │   └── sentiment_model.py       # LLM headline tone classifier
+├── config/
+│   └── thresholds.py            # All Tip Check / data-quality thresholds (starting defaults)
+├── data/                        # Dated NSE list snapshots; bhavcopy cache (gitignored)
+├── scripts/
+│   ├── refresh_nse_data.py      # Refresh NSE lists + bhavcopy cache
+│   └── crosscheck_nifty100.py   # yfinance vs NSE close for all Nifty 100 stocks
 ├── utils/
+│   ├── nse_data.py              # NSE archive lists, bhavcopy cache, last trading day
+│   ├── surveillance.py          # ASM / GSM / SME checks
+│   ├── data_quality.py          # Freshness, NSE cross-check, sanity checks
 │   ├── compliance.py            # Advice patterns, banned words, scrub, disclaimer
 │   ├── cache_utils.py           # File-based daily cache
 │   ├── llm_utils.py             # LLM failover + JSON extractor

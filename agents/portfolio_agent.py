@@ -4,6 +4,8 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 
+from utils.data_quality import check_price_sanity, cut_to_nse_day, nse_last_trading_day
+
 
 def analyze_portfolio(tickers: list) -> dict:
     """Portfolio Agent: equal-weight portfolio facts (YTD return, volatility, sector counts). No advice."""
@@ -12,11 +14,14 @@ def analyze_portfolio(tickers: list) -> dict:
         portfolio_data = {}
         returns = []
         as_of = None
+        last_td = nse_last_trading_day()
 
         for ticker in tickers:
             stock = yf.Ticker(ticker)
-            hist = stock.history(period="1y")
-            if hist.empty: continue
+            hist = cut_to_nse_day(stock.history(period="1y"), last_td)  # only NSE-published days
+            # Data-quality sanity: skip holdings whose prices are missing, zero or negative
+            if hist.empty or not check_price_sanity(hist['Close'].tolist(), None, ticker=ticker)["ok"]:
+                continue
             as_of = hist.index[-1].strftime("%d %B %Y")
 
             # YTD Return

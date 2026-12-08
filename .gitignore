@@ -30,3 +30,7 @@ logs/
 docs/screenshots/*
 !docs/screenshots/before_single_stock.png
 !docs/screenshots/after_single_stock.png
+!docs/screenshots/after_tip_check.png
+
+# NSE bhavcopy cache (re-downloadable; dated snapshots in data/ ARE tracked)
+data/cache/
