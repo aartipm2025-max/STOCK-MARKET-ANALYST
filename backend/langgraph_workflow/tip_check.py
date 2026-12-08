@@ -31,6 +31,7 @@ logger = get_logger("tip_check")
 
 OUTSIDE = "data not available - outside Nifty 100"
 NOT_AVAILABLE = "data not available"
+NSE_UNAVAILABLE = "Not checked (NSE data unavailable)"
 SEBI_LINKS = {
     "SEBI intermediary search": "https://www.sebi.gov.in/intermediaries.html",
     "Registered Investment Advisers": "https://www.sebi.gov.in/sebiweb/other/OtherAction.do?doRecognisedFpi=yes&intmId=13",
@@ -290,6 +291,12 @@ def compute_flags(ticker: str, universe: str, raw: dict, claims: dict = None, to
         d.update(status="found" if hits else "not_found", evidence="; ".join(parts) + (f" - {', '.join(hits)}" if hits else ""),
                  source=" + ".join(srcs), date=act["date"] if act else t.get("latest_data_date"))
     flags.append(d)
+
+    # No NSE bhavcopy data (e.g. NSE archive unreachable on a new server): say so, never guess
+    if act is None:
+        for x in (a, b, c, d):
+            if x["status"] == "not_checked":
+                x["evidence"] = NSE_UNAVAILABLE
 
     # (e) exchange surveillance / SME
     e = _flag("e", "Exchange surveillance or SME listing",

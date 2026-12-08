@@ -1,7 +1,7 @@
 import google.generativeai as genai
 import os
 
-genai.configure(api_key='***REMOVED***')
+genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
 
 print("Listing and testing models...")
 available_models = genai.list_models()

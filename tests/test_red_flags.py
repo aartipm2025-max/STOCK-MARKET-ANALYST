@@ -177,3 +177,23 @@ def test_regex_claims(text, expected):
     c = regex_claims(text)
     for k, v in expected.items():
         assert c[k] == v, (k, c)
+
+
+# NSE archive unreachable (e.g. first run on a new server): say so, never guess, never crash
+def test_nse_data_unavailable_is_reported(nse_dir, monkeypatch):
+    monkeypatch.setattr(tip_check, "_nse_activity", lambda *a, **k: None)
+    f, res = flags_for("SUZLON.NS")
+    for code in ("a", "b", "c", "d"):
+        assert f[code]["status"] == "not_checked"
+        assert f[code]["evidence"] == tip_check.NSE_UNAVAILABLE == "Not checked (NSE data unavailable)"
+
+
+def test_empty_cache_and_unreachable_nse_does_not_crash(tmp_path, monkeypatch):
+    from utils import nse_data
+    calls = []
+    monkeypatch.setattr(nse_data, "CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(nse_data, "_last_failure", [0.0])
+    monkeypatch.setattr(nse_data, "fetch_bhavcopy", lambda d: calls.append(d))  # None = network error
+    assert nse_data.ensure_bhavcopies() == []
+    assert len(calls) == 4                     # only the probe, not ~100 requests
+    assert nse_data.ensure_bhavcopies() == [] and len(calls) == 4   # backs off afterwards
