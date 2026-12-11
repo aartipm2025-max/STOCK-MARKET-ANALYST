@@ -192,27 +192,56 @@ def fetch_bhavcopy(d: date):
     return True
 
 
+LOCK_WAIT_S = 20          # a query waits at most this long for another thread's download
+RETRY_AFTER_S = 15 * 60   # after NSE could not be reached, use the cache only for this long
+_last_failure = [0.0]
+
+
+def _candidates(n, today, missing):
+    # Walk back over weekdays; cached / known-missing days need no request.
+    span = int(n * 1.6) + 15
+    days = [today - timedelta(days=i) for i in range(span)]
+    return [c for c in days if c.weekday() < 5 and f"{c:%Y-%m-%d}" not in missing]
+
+
+def _cached(candidates, n):
+    return sorted((c for c in candidates if os.path.exists(_cache_path(c))), reverse=True)[:n]
+
+
 def ensure_bhavcopies(n: int = T.BHAVCOPY_DAYS, today: date = None) -> list:
-    """Make sure the last n trading days of bhavcopies are cached. Returns their dates, newest first."""
+    """Make sure the last n trading days of bhavcopies are cached. Returns their dates, newest first.
+
+    Never blocks a query for long and never raises on network problems:
+    - if another thread is downloading (e.g. the first-run warm-up on a new server), wait at most
+      LOCK_WAIT_S, then use whatever is cached;
+    - a few days are probed first; if NSE cannot be reached, nothing more is requested for
+      RETRY_AFTER_S and the cache (possibly empty) is used. Checks without data say so."""
+    import time
     today = today or date.today()
-    with _lock:
+    if not _lock.acquire(timeout=LOCK_WAIT_S):
+        return _cached(_candidates(n, today, _load_missing()), n)
+    try:
         missing = _load_missing()
-        found, d, todo = [], today, []
-        # Walk back over weekdays; cached / known-missing days need no request.
-        span = int(n * 1.6) + 15
-        candidates = [today - timedelta(days=i) for i in range(span)]
-        candidates = [c for c in candidates if c.weekday() < 5 and f"{c:%Y-%m-%d}" not in missing]
+        candidates = _candidates(n, today, missing)
         todo = [c for c in candidates if not os.path.exists(_cache_path(c))]
-        if todo:
+        if todo and time.time() - _last_failure[0] > RETRY_AFTER_S:
+            results = {}
+            probe, rest = todo[:4], todo[4:]
             with ThreadPoolExecutor(max_workers=4) as ex:
-                results = dict(zip(todo, ex.map(fetch_bhavcopy, todo)))
+                results.update(zip(probe, ex.map(fetch_bhavcopy, probe)))
+                if all(v is None for v in results.values()):
+                    _last_failure[0] = time.time()
+                    logger.warning("NSE archive unreachable: using cached bhavcopies only")
+                elif rest:
+                    results.update(zip(rest, ex.map(fetch_bhavcopy, rest)))
             for c, ok in results.items():
                 # A missing file for a date at least 2 days old is a holiday: remember it.
                 if ok is False and (today - c).days >= 2:
                     missing.add(f"{c:%Y-%m-%d}")
             _save_missing(missing)
-        found = [c for c in candidates if os.path.exists(_cache_path(c))]
-    return sorted(found, reverse=True)[:n]
+        return _cached(candidates, n)
+    finally:
+        _lock.release()
 
 
 def last_trading_day(today: date = None):

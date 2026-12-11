@@ -325,6 +325,11 @@ Only one LLM key is needed, and the app still works with none (no AI summary, ru
 streamlit run ui/streamlit_app.py
 ```
 
+### Deploy to Streamlit Community Cloud
+- Main file: `ui/streamlit_app.py`. Theme and hidden toolbar: `.streamlit/config.toml`.
+- API keys go in the app's **Secrets** (`GROQ_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`), never in code. Locally, `.env` or `.streamlit/secrets.toml` (both gitignored).
+- The NSE list snapshots in `data/` are committed. The bhavcopy cache is not: on a new server it is downloaded from NSE's public archive in the background on first run. Until it is ready, or if NSE cannot be reached, checks a-d show _"Not checked (NSE data unavailable)"_ instead of guessing.
+
 ### 4. Run with FastAPI Backend (Optional)
 ```bash
 # Terminal 1 — Start API
