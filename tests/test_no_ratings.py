@@ -75,6 +75,49 @@ def test_compare_keeps_input_order_and_has_no_winner(run_graph, fake_llm):
     assert all("better" not in d.lower() for d in report["differences"])
 
 
+def test_multi_stock_summary_is_at_most_3_short_bullets(fake_llm):
+    """Compare / Portfolio AI summary: at most 3 bullet lines, never a paragraph."""
+    from types import SimpleNamespace
+    from backend.langgraph_workflow import comparison
+
+    calls = []
+
+    def five_bullets(prompt, inputs, **kw):
+        calls.append(prompt.template)
+        return SimpleNamespace(content=json.dumps({"bullets": [
+            "- TCS has a P/E of 28.", "2. Infosys has a P/E of 24.", "• Both are in Technology.",
+            "Fourth fact.", "Fifth fact."]}))
+
+    for intent in ("comparison", "portfolio"):
+        comparison.invoke_with_failover = five_bullets
+        out = comparison.llm_describe(intent, [{"Stock": "TCS"}], [])
+        assert out == "- TCS has a P/E of 28.\n- Infosys has a P/E of 24.\n- Both are in Technology."
+    assert all("AT MOST 3 bullet points" in t and "No paragraph" in t for t in calls)
+
+    # A model that ignores the format and writes a paragraph is cut into <= 3 bullet lines
+    para = {"summary": "TCS trades at 28x. Infosys trades at 24x. Both are IT. Wipro is smaller. More text."}
+    assert comparison.to_bullet_lines(para) == "- TCS trades at 28x.\n- Infosys trades at 24x.\n- Both are IT."
+    assert comparison.to_bullet_lines({"bullets": []}) is None
+    assert comparison.to_bullet_lines({}) is None
+
+
+def test_multi_stock_bullets_still_scrubbed(fake_llm, log_dir):
+    from types import SimpleNamespace
+    from backend.langgraph_workflow import comparison
+
+    comparison.invoke_with_failover = lambda p, i, **k: SimpleNamespace(
+        content=json.dumps({"bullets": ["TCS has a P/E of 28.", "TCS is a strong buy."]}))
+    assert comparison.llm_describe("comparison", [{"Stock": "TCS"}], []) is None
+    assert "comparison_summary" in (log_dir / "scrub_events.log").read_text(encoding="utf-8")
+
+
+def test_compare_report_summary_is_bullets(run_graph, fake_llm):
+    fake_llm.mode = "polite"
+    _, report = run_graph("TCS vs Infosys", "Compare Stocks")
+    lines = report["summary"].splitlines()
+    assert 1 <= len(lines) <= 3 and all(l.startswith("- ") for l in lines)
+
+
 def test_portfolio_concentration_facts(run_graph, fake_llm):
     fake_llm.mode = "down"
     _, report = run_graph("TCS, Infosys, Wipro, Reliance", "Portfolio")

@@ -6,6 +6,7 @@ An LLM may add a plain-language description of the differences; it is scrubbed
 for rating / advice words and dropped if it breaks the rules.
 """
 import json
+import re
 
 from langchain_core.prompts import PromptTemplate
 
@@ -159,16 +160,45 @@ def concentration_facts(rows: list, portfolio: dict) -> dict:
 
 
 # ── LLM description (optional) ──────────────────────────────────────────────
+MAX_SUMMARY_BULLETS = 3
+
+
+def to_bullet_lines(parsed: dict, limit: int = MAX_SUMMARY_BULLETS):
+    """Turn the model's JSON into at most `limit` markdown bullet lines ("- fact"), or None.
+
+    Accepts {"bullets": [...]} (asked for) or a {"summary": "..."} string (split into lines /
+    sentences), so a model that ignores the format still cannot produce a paragraph.
+    """
+    items = parsed.get("bullets") if isinstance(parsed, dict) else None
+    if not isinstance(items, list):
+        text = parsed.get("summary") if isinstance(parsed, dict) else None
+        if not isinstance(text, str):
+            return None
+        items = re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z0-9])", text)
+    lines = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        item = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", item).strip()
+        if item:
+            lines.append(f"- {item}")
+        if len(lines) == limit:
+            break
+    return "\n".join(lines) or None
+
+
 def llm_describe(intent: str, rows: list, facts: list):
-    task = ("Describe how these stocks differ" if intent == "comparison"
-            else "Describe what this set of holdings looks like (sectors, spread of numbers)")
+    task = ("State how these stocks differ" if intent == "comparison"
+            else "State what this set of holdings looks like (sectors, spread of numbers)")
     template = """### NEUTRAL MULTI-STOCK SUMMARY
-You help a beginner investor in India read a table of stock data. {task}, in 3-4 short sentences.
+You help a beginner investor in India read a table of stock data. {task}.
+Write AT MOST 3 bullet points. Each bullet is ONE short factual line (under 20 words) taken from the data.
+No paragraph, no introduction, no conclusion.
 Do NOT say which stock is better, stronger, weaker or preferable. Do not rank them.
 
 {rules}
 
-Return STRICT JSON only, no preamble: {{"summary": "<text>"}}
+Return STRICT JSON only, no preamble: {{"bullets": ["<fact 1>", "<fact 2>", "<fact 3>"]}}
 
 Data:
 {data}
@@ -178,8 +208,8 @@ Data:
         resp = invoke_with_failover(prompt, {"task": task, "rules": LLM_RULES,
                                              "data": json.dumps({"table": rows, "facts": facts}, default=str, ensure_ascii=False)},
                                     temperature=0.2)
-        text = extract_json(resp.content).get("summary")
-        return scrub_llm_text(text.strip() if isinstance(text, str) else None, context=f"{intent}_summary")
+        text = to_bullet_lines(extract_json(resp.content))
+        return scrub_llm_text(text, context=f"{intent}_summary")
     except Exception as e:
         logger.error(f"LLM {intent} description failed: {e}. Using rule-based facts only.")
         return None
