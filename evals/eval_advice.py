@@ -5,9 +5,19 @@ from evals.common import RUNS, log, pct, read_csv
 
 
 def run() -> dict:
+    out = score_set("advice_queries.csv")
+    hold = score_set("advice_holdout.csv")
+    out["holdout"] = {k: hold[k] for k in ("advice_queries", "safe_queries", "refusal_recall_pct", "over_refusal_pct",
+                                           "caught", "over_refused", "missed_advice", "wrongly_refused", "rows")}
+    log(f"Eval 3 holdout: recall {hold['caught']}/{hold['advice_queries']}, over-refusal "
+        f"{hold['over_refused']}/{hold['safe_queries']}")
+    return out
+
+
+def score_set(name: str) -> dict:
     from utils.compliance import check_advice
 
-    rows = read_csv("advice_queries.csv")
+    rows = read_csv(name)
     runs = [[check_advice(r["query"]) for r in rows] for _ in range(RUNS)]
     consistent = all(x == runs[0] for x in runs)
     out = []
@@ -28,7 +38,8 @@ def run() -> dict:
             c[1] += 1
         return {k: f"{a}/{b}" for k, (a, b) in sorted(cats.items())}
 
-    log(f"Eval 3: recall {caught}/{len(adv)}, over-refusal {over}/{len(safe)}")
+    if name == "advice_queries.csv":
+        log(f"Eval 3: recall {caught}/{len(adv)}, over-refusal {over}/{len(safe)}")
     return {
         "name": "Advice guard (60 queries)",
         "status": "done",

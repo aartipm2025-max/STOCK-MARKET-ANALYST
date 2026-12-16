@@ -64,6 +64,12 @@ def analyze_technicals(ticker: str) -> dict:
         # Never use a yfinance row for a day NSE has not published yet (today before the bhavcopy).
         # Everything below (price shown, indicators, claim-vs-history) uses this cut-off.
         df = dq.cut_to_nse_day(df, last_td) if last_td else df
+        # yfinance sometimes has no close (missing or empty row) for the last NSE day: use the bhavcopy close
+        close_source = None
+        if last_td is not None:
+            prev_td = trading_days[1] if len(trading_days) > 1 else None
+            df, filled = dq.fill_last_close_from_nse(df, last_td, nse_data.nse_bar_on(ticker, last_td), prev_td)
+            close_source = dq.NSE_CLOSE_LABEL if filled else None
         if df.empty or len(df) < 20:
             return _unavailable(ticker, "Not enough price history to compute indicators")
         latest_day = df.index[-1].date()
@@ -73,10 +79,13 @@ def analyze_technicals(ticker: str) -> dict:
                                        price_dates=list(recent.index.date),
                                        trading_days=trading_days[:T.VOLUME_LONG_DAYS], ticker=ticker)
         cross = {"checked": False}
-        if last_td is not None and pd.Timestamp(last_td) in df.index:
+        if close_source:      # the close IS the NSE close: nothing to cross-check, and no "matches NSE" label
+            cross = {"checked": False, "reason": "close taken from the NSE bhavcopy"}
+        elif last_td is not None and pd.Timestamp(last_td) in df.index:
             cross = dq.cross_check_close(ticker, last_td, float(df.loc[pd.Timestamp(last_td), "Close"]),
                                          nse_data.nse_close_on(ticker, last_td))
         quality = {"freshness": fresh, "sanity": sanity, "cross_check": cross, "price_date": latest_day,
+                   "close_source": close_source,
                    "last_nse_trading_day": last_td.strftime("%d %B %Y") if last_td else None}
 
         if not sanity["ok"]:

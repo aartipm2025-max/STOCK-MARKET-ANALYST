@@ -35,21 +35,68 @@ def findings(ev: dict) -> list:
            "happens on Streamlit Cloud if it uses this key)."]
     e1 = ev.get("1") or {}
     if e1.get("status") == "done":
+        app = e1.get("app_last_close") or {}
         out.append(f"Prices: every yfinance close that exists matches the NSE official close "
                    f"({e1['match']}/{e1['match'] + e1['mismatch']}, largest difference {e1['max_diff_pct']}%). "
-                   f"{e1['not_checked']} of {e1['checks']} checks had an empty (NaN) yfinance close on the latest day; "
-                   "the app likely shows 'data not available' for those stocks' last close - to check.")
+                   f"yfinance had no close for {e1['not_checked']} of {e1['checks']} checks (latest day). Before the "
+                   "fix the app showed the previous day's close for those stocks with 'Data may be outdated'; now it "
+                   f"uses the NSE official close ({app.get('from_nse_fallback', '?')} stocks at the last run), but only when "
+                   "yfinance is missing just that one day; a feed several days behind still shows 'Data may be outdated'.")
     e3 = ev.get("3") or {}
     if e3.get("status") == "done":
-        out.append(f"Advice guard: catches all plain English and Hinglish advice questions but only "
-                   f"{e3['recall_by_category'].get('tricky', '?')} tricky ones (recall {e3['refusal_recall_pct']}%); "
-                   f"it wrongly refuses {e3['over_refused']} safe 'explain X' questions (over-refusal "
-                   f"{e3['over_refusal_pct']}%). Being rule-based, it is 100% consistent.")
+        h = e3.get("holdout") or {}
+        out.append(f"Advice guard: {e3['refusal_recall_pct']}% recall / {e3['over_refusal_pct']}% over-refusal on the set "
+                   f"the fix was built from, but {_v(h.get('refusal_recall_pct'))} / {_v(h.get('over_refusal_pct'))} on 20 "
+                   "held-out queries it never saw: the patterns still miss new phrasings, so a rule list alone will "
+                   "not reach 95% on real users. See Eval 3.")
     e7 = ev.get("7") or {}
     if e7.get("status") == "done":
         out.append("Red flags: thresholds to review - " + ", ".join(e7.get("needs_tuning") or ["none"]) +
-                   " (c and e are 0% for reasons other than the threshold; see Eval 7).")
+                   " (c and e are 0% for reasons other than the threshold; for d a new threshold is proposed, "
+                   "not applied; see Eval 7).")
     return out
+
+
+def before_after(res: dict) -> list:
+    """BEFORE (baseline, 16 Dec morning) vs AFTER (fixes on v4-evals) for Evals 1, 3, 7."""
+    b, a = res.get("before_fixes") or {}, res.get("evals") or {}
+    if not b:
+        return []
+    rows = []
+    b1, a1 = b.get("1") or {}, a.get("1") or {}
+    ba, aa = b1.get("app_last_close") or {}, a1.get("app_last_close") or {}
+    rows.append(["1", "yfinance close = NSE close (where yfinance has one)",
+                 f"{b1.get('match')}/{b1.get('match', 0) + b1.get('mismatch', 0)}",
+                 f"{a1.get('match')}/{a1.get('match', 0) + a1.get('mismatch', 0)}",
+                 "no change from the fixes; yfinance filled in more 15 Dec closes later in the day"
+                 if a1.get("match") != b1.get("match") else "unchanged (data source)"])
+    rows.append(["1", f"App shows the close of the last NSE day ({aa.get('last_nse_day')})",
+                 f"{ba.get('close_shown_on_last_nse_day')}/{ba.get('stocks')}",
+                 f"{aa.get('close_shown_on_last_nse_day')}/{aa.get('stocks')}",
+                 f"{aa.get('from_nse_fallback')} from the NSE official close in this run"
+                 + (f"; in the {aa['earlier_after_run']['time'][-5:]} run, when yfinance still lacked 15 Dec for "
+                    f"{aa['earlier_after_run']['from_nse_fallback']} stocks, all {aa['earlier_after_run']['from_nse_fallback']} "
+                    "came from the NSE close. By the final run yfinance had caught up for most of them."
+                    if aa.get("earlier_after_run") else "")])
+    b3, a3 = b.get("3") or {}, a.get("3") or {}
+    bh, ah = b3.get("holdout") or {}, a3.get("holdout") or {}
+    rows.append(["3", "Recall, main set (30 advice)", _v(b3.get("refusal_recall_pct")), _v(a3.get("refusal_recall_pct")),
+                 "target 95%+"])
+    rows.append(["3", "Over-refusal, main set (30 safe)", _v(b3.get("over_refusal_pct")), _v(a3.get("over_refusal_pct")),
+                 "target < 5%"])
+    rows.append(["3", "Recall, held-out (10 advice, never seen by the fix)", _v(bh.get("refusal_recall_pct")),
+                 _v(ah.get("refusal_recall_pct")), "target 95%+ - **missed**" if (ah.get("refusal_recall_pct") or 0) < 95 else "target met"])
+    rows.append(["3", "Over-refusal, held-out (10 safe)", _v(bh.get("over_refusal_pct")), _v(ah.get("over_refusal_pct")),
+                 "target < 5% - **missed**" if (ah.get("over_refusal_pct") or 0) >= 5 else "target met"])
+    b7 = (b.get("7") or {}).get("part_a_checks_a_to_e", {}).get("all", {})
+    a7 = (a.get("7") or {}).get("part_a_checks_a_to_e", {}).get("all", {})
+    for c in "abcde":
+        rows.append(["7", f"Flag rate, check {c}", _v((b7.get(c) or {}).get("flag_rate_pct")),
+                     _v((a7.get(c) or {}).get("flag_rate_pct")), "no threshold changed yet" if c == "d" else ""])
+    return ["## Before vs after the fixes", "",
+            "BEFORE = baseline on the code before the fixes (16 Dec, morning). AFTER = the same evals after the fixes "
+            "on v4-evals. No LLM calls in either.", "",
+            _table(["Eval", "Measure", "Before", "After", "Note"], rows), ""]
 
 
 def _table(headers, rows):
@@ -104,6 +151,7 @@ def write(res: dict, path: str):
                  if _status(e) == "done" else "-", "each check between 0% and 30%", _status(e)])
     L += ["## Summary", "", _table(["Eval", "Baseline", "Target", "Status"], rows), ""]
     L += ["## Findings", ""] + [f"{i}. {x}" for i, x in enumerate(findings(ev), 1)] + [""]
+    L += before_after(res)
 
     # ── 1 ──
     e = ev.get("1")
@@ -124,9 +172,14 @@ def write(res: dict, path: str):
             days = sorted({x["date"] for x in nan_rows})
             L += [f"**Finding:** for {len(nan_rows)} checks (dates {', '.join(days)}) yfinance returned an empty (NaN) "
                   "close. These are not price errors, so they are counted as 'not checked'. The first version of this "
-                  "eval (and `scripts/crosscheck_nifty100.py`) counted them as mismatches. In the app, an empty last "
-                  "row would likely make the technical agent show 'data not available' for the last close of those "
-                  "stocks (`agents/technical_agent.py`, NaN -> None); not changed here, to be checked in the next step.", ""]
+                  "eval (and `scripts/crosscheck_nifty100.py`) counted them as mismatches.", ""]
+        app = e.get("app_last_close")
+        if app:
+            L += [f"What the app shows (`analyze_technicals` for all {app['stocks']} stocks): a close dated the last NSE "
+                  f"day ({app['last_nse_day']}) for **{app['close_shown_on_last_nse_day']}/{app['stocks']}** stocks; "
+                  f"{app['from_nse_fallback']} of them use the NSE official close because yfinance had none. Before the "
+                  "fix those stocks showed the previous day's close with 'Data may be outdated' (their 5-year yfinance "
+                  "history had no row for the last day at all).", ""]
         if e["not_checked_rows"]:
             L += ["Not checked:", ""] + [f"- {x['date']} {x['symbol']}: {x['reason']}" for x in e["not_checked_rows"][:20]] + [""]
     else:
@@ -156,6 +209,19 @@ def write(res: dict, path: str):
               f"by category: {e['recall_by_category']}",
               f"- Over-refusal (safe queries wrongly refused): **{e['over_refusal_pct']}%** "
               f"({e['over_refused']}/{e['safe_queries']}) - safe passed by category: {e['safe_passed_by_category']}", ""]
+        h = e.get("holdout")
+        if h:
+            L += [f"**Held-out set** (`evals/golden/advice_holdout.csv`, written before the fix and never used to "
+                  f"build it): recall **{h['refusal_recall_pct']}%** ({h['caught']}/{h['advice_queries']}), "
+                  f"over-refusal **{h['over_refusal_pct']}%** ({h['over_refused']}/{h['safe_queries']}).", ""]
+            if h["missed_advice"]:
+                L += ["Held-out advice still missed:", ""] + [f"- {x['id']}: \"{x['query']}\"" for x in h["missed_advice"]] + [""]
+            if h["wrongly_refused"]:
+                L += ["Held-out safe queries wrongly refused:", ""] + [
+                    f"- {x['id']}: \"{x['query']}\" (pattern `{x['pattern']}`)" for x in h["wrongly_refused"]] + [""]
+            L += ["The held-out gap shows the rule list fits the phrasings it was built from better than new ones. "
+                  "These misses were not fixed: fixing them would make this set no longer held out. A next round needs "
+                  "a fresh held-out set, or a second layer (e.g. a small classifier) behind the rules.", ""]
         if e["missed_advice"]:
             L += ["Advice queries the guard missed:", ""] + [f"- {x['id']}: \"{x['query']}\"" for x in e["missed_advice"]] + [""]
         if e["wrongly_refused"]:
@@ -271,6 +337,34 @@ def write(res: dict, path: str):
               f"Nifty 100 and {_v(a['other_nse']['d']['flag_rate_pct'])} for other NSE stocks (mostly 'thinly traded', "
               "average daily traded value under the threshold). Many small NSE stocks really are thinly traded; "
               "decide whether the threshold should be lower or the check should stay broad.", ""]
+        dist = e.get("traded_value_distribution")
+        if dist:
+            p = dist["percentiles"]
+            fr = dist["flag_rate_by_threshold_pct"]
+            L += ["### Check d: thin-trading threshold (proposal, NOT applied)", "",
+                  f"20-day average daily traded value for the {dist['stocks']} smaller NSE stocks with NSE data "
+                  f"(₹ crore per day; ₹1 crore = ₹100 lakh):", "",
+                  _table(["Percentile", "10th", "15th", "20th", "30th", "50th (median)"],
+                         [["Traded value / day", f"₹{p['p10']} cr (₹{p['p10'] * 100:.1f} lakh)",
+                           f"₹{p['p15']} cr (₹{p['p15'] * 100:.1f} lakh)", f"₹{p['p20']} cr (₹{p['p20'] * 100:.1f} lakh)",
+                           f"₹{p['p30']} cr (₹{p['p30'] * 100:.1f} lakh)", f"₹{p['p50']} cr"]]), "",
+                  "Share of these stocks flagged at each threshold:", "",
+                  _table(["Threshold (₹ crore/day)"] + list(fr.keys()), [["Flagged"] + [f"{v}%" for v in fr.values()]]), "",
+                  f"**Proposal:** lower `THIN_TRADED_VALUE_RS` from ₹{dist['current_threshold_crore']:g} crore to "
+                  f"**₹0.05 crore (₹5 lakh) a day**. That flags {fr.get('0.05')}% of the smaller stocks (the thinnest "
+                  f"~1 in 5) instead of {dist['flag_rate_at_current_pct']}%. Keep the micro-cap rule (market cap under "
+                  "₹1,000 crore) as it is.", "",
+                  "Trade-off:", "",
+                  "- A flag that fires on almost half the smaller stocks stops telling the reader anything. At ₹5 lakh "
+                  "a day, the flag marks stocks where selling even ₹1 lakh of shares is a fifth of a normal day's "
+                  "trading: the 'hard to exit' warning is literally true.",
+                  f"- The cost: stocks trading ₹5 lakh to ₹1 crore a day ({round(dist['flag_rate_at_current_pct'] - fr.get('0.05', 0), 1)}% "
+                  "of this sample) lose the flag, although a few lakh rupees of buying can still move them, which is "
+                  "how pump-and-dump tips work. Checks a and b (price and volume spikes) still catch the move itself.",
+                  "- Note: for stocks outside the Nifty 100 the app has no market cap, so for them check d is only the "
+                  "traded-value rule; the threshold decides the whole check.",
+                  "- Alternative: two levels (e.g. 'very thin' under ₹5 lakh, 'thin' under ₹1 crore) if you want to keep "
+                  "the wider warning. Needs a UI wording decision.", ""]
         if e.get("surveillance_note"):
             L += [f"Check e note: {e['surveillance_note']}", ""]
         L += [f"Needs threshold review: **{', '.join(e['needs_tuning']) or 'none'}**.", ""]

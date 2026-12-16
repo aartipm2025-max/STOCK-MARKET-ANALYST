@@ -83,6 +83,48 @@ def cut_to_nse_day(df, last_td=None):
     return df[idx.normalize() <= pd.Timestamp(_as_date(last_td))]
 
 
+NSE_CLOSE_LABEL = "NSE official close"
+
+
+def fill_last_close_from_nse(df, last_td, bar, prev_td=None):
+    """If yfinance has no close for the last NSE trading day (row missing or empty), use the NSE bhavcopy
+    close (and volume) for that day. Returns (df, filled). Never invents a price: needs the bhavcopy row.
+    Only when yfinance is missing just that one day (it has prev_td, the trading day before): a feed that is
+    several days behind is left alone, so the 'Data may be outdated' warning still shows."""
+    import pandas as pd
+    if df is None or getattr(df, "empty", True) or last_td is None or not bar or not bar.get("close"):
+        return df, False
+    ts = pd.Timestamp(_as_date(last_td))
+    if ts in df.index and pd.notna(df.loc[ts, "Close"]):
+        return df, False
+    if prev_td is not None:
+        pts = pd.Timestamp(_as_date(prev_td))
+        if pts not in df.index or pd.isna(df.loc[pts, "Close"]):
+            return df, False
+    df = df.copy()
+    prev = df[df["Close"].notna()]
+    ratio = 1.0
+    if not prev.empty and "Adj Close" in df and pd.notna(prev["Adj Close"].iloc[-1]) and prev["Close"].iloc[-1]:
+        ratio = float(prev["Adj Close"].iloc[-1] / prev["Close"].iloc[-1])
+    row = {c: float("nan") for c in df.columns}
+    row.update({"Close": bar["close"], "Open": bar["close"], "High": bar["close"], "Low": bar["close"]})
+    if "Adj Close" in df:
+        row["Adj Close"] = bar["close"] * ratio
+    if "Volume" in df:
+        row["Volume"] = bar.get("volume") if bar.get("volume") is not None else float("nan")
+    for c in ("Dividends", "Stock Splits", "Capital Gains"):
+        if c in df:
+            row[c] = 0.0
+    if ts in df.index:
+        for c, v in row.items():
+            df.loc[ts, c] = v
+    else:
+        df.loc[ts] = [row[c] for c in df.columns]
+        df = df.sort_index()
+    log_event("close_from_nse", date=_as_date(last_td), nse_close=bar["close"])
+    return df, True
+
+
 # ── b. cross-check vs NSE ───────────────────────────────────────────────────
 def cross_check_close(ticker: str, on_date, yf_close, nse_close) -> dict:
     d = _as_date(on_date)

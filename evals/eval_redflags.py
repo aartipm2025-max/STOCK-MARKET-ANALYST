@@ -70,6 +70,7 @@ def run(tip_claims: list = None) -> dict:
         u = "nifty100" if s in fund else "nse_other"
         res[s] = compute_flags(s + ".NS", u, {"f": fund.get(s) or {}, "s": news[s]}, None)
 
+    dist = traded_value_distribution(sample)
     codes = list("abcde")
     part_a = {"all": _rates(list(res.values()), codes),
               "nifty100": _rates([res[s] for s in nifty], codes),
@@ -103,9 +104,34 @@ def run(tip_claims: list = None) -> dict:
             "nse_day": f"{days[0]}" if days else None, "nifty100": len(nifty), "other_nse_sample": len(sample),
             "seed": SEED, "news_fetched_for": len(spiked),
             "part_a_checks_a_to_e": part_a, "part_b_checks_f_g_on_tips": part_b,
-            "needs_tuning": tuning, "flagged_examples": flagged_examples,
+            "needs_tuning": tuning,
+            "traded_value_distribution": dist, "flagged_examples": flagged_examples,
             "check_names": {"a": "Price spike", "b": "Volume spike", "c": "Spike with no recent news",
                             "d": "Micro-cap or thinly traded", "e": "Exchange surveillance or SME listing",
                             "f": "Claim vs 5-year history", "g": "Pressure language"},
             "surveillance_note": next((f.get("note") for r in res.values() for f in r["flags"]
                                        if f["code"] == "e" and f.get("note")), None)}
+
+
+def traded_value_distribution(symbols: list) -> dict:
+    """20-day average traded value (the number check d uses) for the smaller-stock sample, in crore."""
+    import numpy as np
+    from backend.langgraph_workflow.tip_check import _nse_activity
+    from config import thresholds as T
+
+    vals = {}
+    for s in symbols:
+        a = _nse_activity(s + ".NS")
+        if a and a.get("traded_value") is not None:
+            vals[s] = a["traded_value"] / 1e7
+    v = np.array(sorted(vals.values()))
+    if not len(v):
+        return None
+    q = {f"p{p}": round(float(np.percentile(v, p)), 3) for p in (10, 15, 20, 30, 50)}
+    current = T.THIN_TRADED_VALUE_RS / 1e7
+    rate = lambda thr: round(float((v < thr).mean() * 100), 1)
+    candidates = sorted({0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.5, current})
+    return {"stocks": len(v), "unit": "Rs crore per day", "percentiles": q, "current_threshold_crore": current,
+            "flag_rate_at_current_pct": rate(current),
+            "flag_rate_by_threshold_pct": {f"{c:g}": rate(c) for c in candidates},
+            "min": round(float(v[0]), 4), "max": round(float(v[-1]), 1)}

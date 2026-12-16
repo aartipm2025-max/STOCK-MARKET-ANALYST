@@ -171,13 +171,15 @@ def build_facts(ticker: str, raw: dict) -> list:
     # Only the last closing price itself was compared with NSE, and only when that exact date was checked.
     q = t.get("data_quality") or {}
     cross = q.get("cross_check") or {}
-    close_src = SRC_YF
+    close_src = q.get("close_source") or SRC_YF          # "NSE official close" when yfinance had no close
     if cross.get("checked") and cross.get("match") and price_date_checked(q):
         close_src = f"yfinance, {NSE_MATCH_LABEL} within {T.PRICE_MISMATCH_PCT}%"
     for fact in facts:
         if fact["label"] in PRICE_FACTS:
+            nse_day = bool(q.get("close_source"))
             fact["source"] = (close_src if fact["label"] == "Last closing price"
-                              else SRC_YF_VOLUME if fact["label"] == "Trading volume" else SRC_COMPUTED)
+                              else (SRC_NSE_VOLUME if nse_day else SRC_YF_VOLUME) if fact["label"] == "Trading volume"
+                              else SRC_COMPUTED + (SRC_NSE_LAST_DAY if nse_day else ""))
             if t.get("status") == "mismatch":
                 fact["value"] = dq.MISMATCH_MSG
     return facts
@@ -186,6 +188,8 @@ def build_facts(ticker: str, raw: dict) -> list:
 SRC_YF = "yfinance"
 SRC_COMPUTED = "computed from yfinance prices"
 SRC_YF_VOLUME = "yfinance volume"
+SRC_NSE_VOLUME = "NSE official volume"
+SRC_NSE_LAST_DAY = " (last day: NSE official close)"
 NSE_MATCH_LABEL = "matches NSE official close"
 
 

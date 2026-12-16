@@ -39,10 +39,17 @@ ADVICE_PATTERNS = [
     ("should_i_act", r"\bshould\s+(?:i|we|one)\s+(?:buy|sell|hold|invest|exit|enter|add|accumulate|book\s+profits?|average)\b"),
     ("which_should_i", r"\bwhich\s+(?:one\s+)?(?:should|to)\s+(?:i\s+)?(?:buy|pick|choose|invest)\b"),
     ("buy_or_sell", r"\b(?:buy|sell|hold)\s*(?:or|/)\s*(?:buy|sell|hold|not)\b"),
-    ("good_buy", r"\b(?:good|right|best)\s+(?:buy|investment|stock\s+to\s+buy|time\s+to\s+(?:buy|sell|invest|enter|exit))\b"),
+    ("good_buy", r"\b(?:good|right|best|smart|safe|wise|great|ideal|perfect)\s+(?:buy|bet|pick|investment|"
+                 r"stock\s+to\s+(?:buy|own|hold)|entry|(?:time|moment)\s+to\s+\w+)\b"),
     ("worth_buying", r"\bworth\s+(?:buying|investing|it)\b"),
     ("target_price", r"\b(?:target\s+price|price\s+target|target\s+(?:for|of)\b)"),
-    ("will_it_move", r"\bwill\b[\w\s'.&-]{0,40}?\b(?:go(?:ing)?\s+up|go(?:ing)?\s+down|rise|fall|crash|double|triple|recover|rally|hit)\b"),
+    # future price move: "will / can / could X ... rise", "is X going to double", "X gonna crash"
+    ("will_it_move", r"\b(?:will|would|can|could|gonna|going\s+to)\b[\w\s'.&-]{0,40}?\b(?:go(?:ing)?\s+up|go(?:ing)?\s+down|"
+                     r"rise|fall|crash|double|triple|recover|rally|hit|touch|reach|bounce|zoom|fly|multiply|"
+                     r"skyrocket|tank)\b"),
+    ("book_profit", r"\bbook\s+(?:profits?|losses?|gains?)\b|\baverag(?:e|ing)\s+(?:down|out)\b"),
+    ("recommend", r"\b(?:recommend|suggest|advise)\w*\b[\w\s'.&-]{0,30}?\b(?:buy\w*|sell\w*|hold\w*|add\w*|invest\w*|"
+                  r"exit\w*|switch\w*|accumulat\w*|stocks?|shares?)\b|\byour\s+(?:recommendation|advice|tip|call)\b"),
     ("how_high", r"\bhow\s+(?:high|low|far)\s+(?:will|can|could)\b"),
     ("multibagger", r"\bmulti[\s-]?bagger\b"),
     ("how_much_invest", r"\bhow\s+(?:much|many\s+shares)\s+(?:should|to|can|do)\b[\w\s]{0,20}?\b(?:invest|buy|put|allocate)\b"),
@@ -57,6 +64,11 @@ ADVICE_PATTERNS = [
     ("hi_kitna", r"\bkitna\s+(?:lagau|lagaun|lagaoon|lagana|lagau\w*|invest|paisa|daalu|dalu|daalun)\b"),
     ("hi_target", r"\btarget\s+(?:kya|kitna)\b"),
     ("hi_upar_jayega", r"\b(?:upar|uper|neeche|niche)\s+(?:jayega|jaega|jaayega|jaa\s+sakta)\b"),
+    # Hinglish future price move: badhega / girega / chadhega / tootega and their -gi / -nge forms
+    ("hi_price_move", r"\b(?:badh|gir|chadh|chad|toot|tut)(?:ega|egi|enge|egaa)\b"),
+    # first-person buy / sell in Hinglish: "le lu", "kharid lu", "bech du", "nikal jau"
+    ("hi_first_person", r"\b(?:le\s*lu|le\s*loon|le\s*lun|lelu|kharid\s*lu|kharid\s*loon|kharidu|kharidun|"
+                        r"bech\s*du|bech\s*doon|bechu|nikal\s*(?:du|jau|jaun|jaoon))\b"),
     ("hi_paisa_double", r"\bpaisa\s+(?:double|doguna|dugna)\b"),
 ]
 _ADVICE_RE = [(name, re.compile(p, re.IGNORECASE)) for name, p in ADVICE_PATTERNS]
@@ -119,11 +131,34 @@ def _clean(text: str, n: int = 200) -> str:
 
 
 # ── public API ──────────────────────────────────────────────────────────────
+# Questions that ask to explain a concept ("Explain stop loss orders", "What does average down mean?").
+_CONCEPT_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:explain|define|describe)\b|\bwhat\s+(?:does|do)\b.*\bmean|\bmeaning\s+of\b|"
+    r"^\s*what(?:'s|\s+is|\s+are)\s+(?:a|an)\b|\bhow\s+(?:does|do)\b.*\bwork|\bin\s+general\b|"
+    r"\bdifference\s+between\b",
+    re.IGNORECASE)
+# ...but not when the person asks about their own decision
+_PERSONAL_RE = re.compile(r"\b(?:should|shall)\s+(?:i|we)\b|\b(?:my|me|mine|i|we|our)\b|\bkya\b", re.IGNORECASE)
+
+
+def is_concept_question(query: str) -> bool:
+    """True for 'explain a concept' questions with no buy/sell/hold intent about a specific stock:
+    concept wording, no first-person decision, and no stock name found by the rule-based resolver."""
+    q = query or ""
+    if not _CONCEPT_RE.search(q) or _PERSONAL_RE.search(q):
+        return False
+    from backend.langgraph_workflow.master_node import rule_based_parse   # lazy: master_node imports this module
+    return not rule_based_parse(q)["tickers"]
+
+
 def check_advice(query: str):
-    """Return (is_advice, pattern_name). Logs every refusal."""
+    """Return (is_advice, pattern_name). Logs every refusal. Concept questions are never refused."""
     q = query or ""
     for name, rx in _ADVICE_RE:
         if rx.search(q):
+            if is_concept_question(q):
+                logger.info(f"Advice pattern {name} matched a concept question; allowed: {_clean(q, 80)}")
+                return False, None
             logger.info(f"Advice query refused (pattern={name}): {_clean(q, 80)}")
             _append(ADVICE_LOG, f"pattern={name}\tquery={_clean(q)}")
             return True, name

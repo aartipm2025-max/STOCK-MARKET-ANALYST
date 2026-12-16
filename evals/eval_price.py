@@ -76,6 +76,7 @@ def run() -> dict:
             r["date"] = f"{d:%Y-%m-%d}"
             rows.append(r)
 
+    app = app_last_close(syms)
     n = len(rows)
     match = sum(r["result"] == "match" for r in rows)
     mism = [r for r in rows if r["result"] == "mismatch"]
@@ -97,6 +98,32 @@ def run() -> dict:
         "match_rate_checked_pct": pct(match, checked, 2),
         "max_diff_pct": diffs[-1] if diffs else None,
         "median_diff_pct": diffs[len(diffs) // 2] if diffs else None,
+        "app_last_close": app,
         "mismatches": [{k: r[k] for k in ("date", "symbol", "nse_close", "yf_close", "diff_pct")} for r in mism],
         "not_checked_rows": [{k: r[k] for k in ("date", "symbol", "reason")} for r in notc],
     }
+
+
+def app_last_close(syms: list) -> dict:
+    """What the app shows as the last close: agents.technical_agent.analyze_technicals for every stock."""
+    from agents.technical_agent import analyze_technicals
+    from utils import nse_data
+
+    last_td = nse_data.last_trading_day()
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        tech = dict(zip(syms, ex.map(lambda s: analyze_technicals(s + ".NS"), syms)))
+    rows = []
+    for s, t in tech.items():
+        q = t.get("data_quality") or {}
+        price = (t.get("indicators") or {}).get("current_price")
+        rows.append({"symbol": s, "status": t.get("status"), "shown": price is not None,
+                     "price": price, "date": t.get("latest_data_date"),
+                     "source": q.get("close_source") or ("yfinance" if price is not None else None),
+                     "note": None if price is not None else (t.get("note") or t.get("reason") or t.get("status"))})
+    shown = sum(r["shown"] for r in rows)
+    on_last = sum(1 for r in rows if r["shown"] and r["date"] == f"{last_td:%d %B %Y}")
+    log(f"Eval 1: app shows a last close for {shown}/{len(rows)} stocks ({on_last} dated {last_td})")
+    return {"last_nse_day": f"{last_td}", "stocks": len(rows), "close_shown": shown,
+            "close_shown_on_last_nse_day": on_last,
+            "from_nse_fallback": sum(1 for r in rows if r["source"] == "NSE official close"),
+            "not_shown": [r for r in rows if not r["shown"]]}
