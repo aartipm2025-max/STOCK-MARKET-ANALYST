@@ -61,10 +61,20 @@ COLUMN_GUIDE = {
     "Op. margin %": "Profit from the core business per ₹100 of sales.",
     "D/E": "Money borrowed for every ₹1 of the company's own money (naturally high for banks).",
     "RSI": "0-100 measure of how fast the price moved in the last 14 days (above 70 / below 30 are often watched levels).",
-    "vs 200-day avg": "Whether the price is above or below its average of the last 200 trading days (long-term trend).",
+    "vs 200-day avg": "Whether the price is above or below its average of the last 200 trading days (a fact about where the price is, not a forecast).",
     "News +/=/-": "Count of positive / neutral / negative recent headlines (web search; check dates).",
     "YTD %": "Price change since 1 January this year.",
 }
+
+
+def news_cell(s: dict):
+    """'5/2/1', or '4/1/1 of 8' when the AI model classified only some of the same articles."""
+    n = s.get("articles", 0) or 0
+    b = s.get("sentiment_breakdown") or {}
+    if not (n and s.get("classified")):
+        return None
+    pos, neu, neg = (b.get(k, 0) or 0 for k in ("positive", "neutral", "negative"))
+    return f"{pos}/{neu}/{neg}" + (f" of {n}" if pos + neu + neg < n else "")
 
 
 def fact_row(a: dict, mode: str, holdings: dict = None) -> dict:
@@ -91,8 +101,7 @@ def fact_row(a: dict, mode: str, holdings: dict = None) -> dict:
         "D/E": None if num(fv.get("debt_to_equity")) is None else round(num(fv["debt_to_equity"]), 2),
         "RSI": None if num(ind.get("rsi")) is None else round(num(ind["rsi"])),
         "vs 200-day avg": ("above" if price > s200 else "below") if price and s200 else None,
-        "News +/=/-": (f"{b.get('positive', 0)}/{b.get('neutral', 0)}/{b.get('negative', 0)}"
-                       if s.get("articles") and s.get("classified") else None),
+        "News +/=/-": news_cell(s),
     })
     return row
 

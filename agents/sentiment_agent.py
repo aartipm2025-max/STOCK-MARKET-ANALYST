@@ -59,15 +59,20 @@ def analyze_sentiment(ticker: str) -> dict:
         "source": SOURCE,
         "status": "ok",
     }
-    if not kept:
+    if not any((it.get("title") or "").strip() for it, _ in kept):
         return {**base, "articles": 0, "classified": False,
                 "sentiment_breakdown": {"positive": 0, "neutral": 0, "negative": 0},
                 "summary": None, "headlines": [], "article_dates": None,
                 "note": f"No news found in the last {T.NEWS_WINDOW_DAYS} days"}
 
+    # One set of articles everywhere: the newest NEWS_MAX_ARTICLES with a title are counted,
+    # classified and listed - the same items, so every number on screen agrees.
+    kept = [(it, p) for it, p in kept if (it.get("title") or "").strip()]
     kept.sort(key=lambda x: x[1], reverse=True)
+    kept = kept[:T.NEWS_MAX_ARTICLES]
     items = [it for it, _ in kept]
     analysis = analyze_news_sentiment(ticker, items)
+    tones = (analysis.get("tones") or []) + [None] * len(items)
     dates = [p for _, p in kept]
     return {
         **base,
@@ -78,8 +83,9 @@ def analyze_sentiment(ticker: str) -> dict:
             "negative": analysis.get("negative", 0),
         },
         "classified": analysis.get("classified", False),
+        "classified_count": analysis.get("classified_count", 0),
         "summary": analysis.get("summary"),  # LLM-written, already scrubbed (None if dropped)
-        "headlines": [h for h in (_headline(it, p) for it, p in kept[:5]) if h["title"]],
+        "headlines": [{**_headline(it, p), "tone": tone} for (it, p), tone in zip(kept, tones)],
         "article_dates": (f"{min(dates):%d %b %Y} to {max(dates):%d %b %Y}" if len(dates) > 1
                           else f"{dates[0]:%d %b %Y}"),
         "latest_article": max(dates).strftime("%d %B %Y"),

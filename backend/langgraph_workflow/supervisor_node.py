@@ -4,6 +4,7 @@
    A failed agent is retried once; if it still fails it is marked
    "data not available".
 2. Conflicts: rule-based (no LLM) — fundamentals vs price trend, news vs price,
+   price vs 200-day average against the 12-month move, RSI above 70 with a 12-month fall,
    strong 1-month price rise with falling revenue, spike with no news.
 3. Tip Check: compares the tip's claims with the evidence (red-flag rules).
 4. The LLM only re-phrases the "Where signals disagree" lines. Its text is
@@ -20,7 +21,7 @@ from datetime import datetime
 
 from langchain_core.prompts import PromptTemplate
 
-from backend.langgraph_workflow.aggregator_node import build_signals, find_disagreements
+from backend.langgraph_workflow.aggregator_node import build_signals, find_disagreements, trend_conflicts
 from backend.langgraph_workflow.tip_check import compute_flags
 from config import thresholds as T
 from utils.compliance import LLM_RULES, scrub_llm_text
@@ -29,6 +30,7 @@ from utils.logger import LOG_DIR, get_logger
 
 logger = get_logger("supervisor")
 SUPERVISOR_LOG = "supervisor.log"
+MAX_CONFLICTS = 4
 
 # state key, agent function name in graph.py, completeness rule
 AGENTS = {
@@ -102,6 +104,7 @@ def ensure_complete(state: dict, run_id: str) -> tuple:
 def rule_conflicts(raw: dict, flags: dict = None) -> list:
     """Rule-based conflicts for one stock: [{"rule", "text"}]."""
     out = [{"rule": "signals", "text": line} for line in find_disagreements(build_signals(raw))]
+    out += trend_conflicts(raw)
     t = raw.get("t") or {}
     f = raw.get("f") or {}
     ch = (t.get("activity") or {}).get("change_1m")
@@ -199,7 +202,7 @@ def supervisor_node(state: dict) -> dict:
         tip_lines = claim_vs_evidence(flags) if intent == "tip_check" else []
         for x in conflicts + tip_lines:
             log_decision(run_id, "conflict", ticker=ticker, rule=x["rule"], text=x["text"])
-        per_stock[ticker] = {"conflicts": conflicts[:3], "claim_vs_evidence": tip_lines}
+        per_stock[ticker] = {"conflicts": conflicts[:MAX_CONFLICTS], "claim_vs_evidence": tip_lines}
 
     # One LLM call phrases all conflict lines (scrubbed, numbers must match)
     flat = [(t, i, x) for t in tickers for i, x in enumerate(per_stock[t]["conflicts"])]

@@ -24,7 +24,7 @@ except Exception:  # no secrets file locally: fine
     pass
 
 from backend.langgraph_workflow.graph import build_graph  # noqa: E402
-from ui.multi_report import (check_summary, render_any_stock, render_data_dates, render_disclaimer,  # noqa: E402
+from ui.multi_report import (check_summary, render_any_stock, render_data_dates,  # noqa: E402
                              render_multi_report, render_notice, render_summary, render_tip_report, short)
 from ui.theme import CSS, e  # noqa: E402
 from utils.compliance import DISCLAIMER  # noqa: E402
@@ -122,6 +122,7 @@ def call_market_api(query, mode=None, force_integrated=True):
 
 
 def footer():
+    """Coverage + the disclaimer (which names the data sources). The only place the disclaimer is shown."""
     st.markdown(f'<div class="foot">{e(COVERAGE)}<br>{e(DISCLAIMER)}</div>', unsafe_allow_html=True)
 
 
@@ -153,7 +154,6 @@ def result_page(res):
     if mode == "message":
         render_notice(report)
         st.markdown(f'<div class="note">{e(report.get("message", ""))}</div>', unsafe_allow_html=True)
-        render_disclaimer(report)
         footer()
         return
 
@@ -185,7 +185,6 @@ def result_page(res):
         render_any_stock(stocks[0])
 
     render_data_dates(stocks)
-    render_disclaimer(report)
     footer()
 
 
@@ -198,9 +197,10 @@ def home_page():
     tip = st.text_area("Paste the tip you received", key="tip_input", height=130,
                        placeholder="e.g. XYZ sure shot! 40% upside in 2 weeks, target 500. Buy before Monday!")
     st.caption("Phone numbers, links, @handles and emails are removed first. The tip is never stored.")
-    submitted = None
+    submitted, slots = None, {}
     if st.button("Check this tip", type="primary", key="go_tip"):
         submitted = (tip, "Tip Check")
+    slots["Tip Check"] = st.empty()      # the progress bar appears here, right under the button
 
     st.markdown('<div class="slim" style="margin-top:0.8rem;">Try an example tip:</div>', unsafe_allow_html=True)
     for i, ex in enumerate(EXAMPLE_TIPS):
@@ -216,9 +216,10 @@ def home_page():
             q = st.text_input(label, key=key, placeholder=ph)
             if st.button("Show me the facts", key=f"go_{key}"):
                 submitted = (q, mode)
+            slots[mode] = st.empty()
 
     footer()
-    return submitted
+    return submitted, (slots[submitted[1]] if submitted else None)
 
 
 if "PYTEST_CURRENT_TEST" not in os.environ:
@@ -227,10 +228,10 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
 if st.session_state.results:
     result_page(st.session_state.results)
 else:
-    submitted = home_page()
+    submitted, progress_slot = home_page()
     if submitted and (submitted[0] or "").strip():
         query, mode = submitted
-        bar = st.progress(0.0, text="Starting...")
+        bar = progress_slot.progress(0.0, text="Starting...")
         st.session_state.results = run_analysis(query, mode, lambda f, t: bar.progress(float(f), text=t))
         # Do not keep the raw tip in the session once it has been checked
         st.session_state.pop("tip_input", None)

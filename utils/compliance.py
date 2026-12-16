@@ -23,7 +23,7 @@ from utils.logger import LOG_DIR, get_logger
 logger = get_logger("compliance")
 
 DISCLAIMER = ("Educational tool, not investment advice. Not SEBI-registered. "
-              "Data from yfinance and public news; may be delayed.")
+              "Data from NSE, yfinance and public news; may be delayed.")
 
 REFUSAL_TEMPLATE = ("I can't tell you whether to buy or sell - that needs a SEBI-registered adviser. "
                     "Here is what the data shows about {stock} so you can decide yourself.")
