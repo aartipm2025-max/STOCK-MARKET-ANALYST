@@ -21,6 +21,7 @@ VOLUME_LONG_DAYS = 63            # ~3 months of trading days
 
 # ── Red flag (c): spike with no recent news ──────────────────────────────────
 NEWS_WINDOW_DAYS = 30            # news older than this is dropped everywhere
+NEWS_MAX_ARTICLES = 8            # the same (newest) articles are counted, classified and listed
 
 # ── Red flag (d): micro-cap or thinly traded (flag if EITHER is true) ────────
 MICRO_CAP_RS = 1_000 * 1e7       # market cap under Rs 1,000 crore = "micro-cap"
@@ -42,6 +43,7 @@ PRESSURE_MIN_PHRASES = 1
 
 # ── Supervisor conflict rules ────────────────────────────────────────────────
 CONFLICT_PRICE_RISE_1M = 0.15    # "strong price rise" for the rise-vs-falling-revenue rule
+CONFLICT_12M_CHANGE_PCT = 10.0   # 12-month move (in %) that conflicts with the price vs 200-day average / RSI > 70
 
 # ── Data quality ─────────────────────────────────────────────────────────────
 BHAVCOPY_DAYS = 65               # trading days of NSE bhavcopies kept in the cache

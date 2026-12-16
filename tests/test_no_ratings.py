@@ -64,7 +64,7 @@ def test_rule_breaking_llm_text_is_dropped_and_logged(run_graph, fake_llm, log_d
 def test_clean_llm_text_is_kept(run_graph, fake_llm):
     fake_llm.mode = "polite"
     _, report = run_graph("Reliance")
-    assert report["summary"] == "The data shows revenue growth and moderate debt."
+    assert report["summary"] == "- The data shows revenue growth and moderate debt."
 
 
 def test_compare_keeps_input_order_and_has_no_winner(run_graph, fake_llm):

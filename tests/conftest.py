@@ -58,12 +58,25 @@ HEADLINES = [
 ]
 
 
-def _sent(ticker, pos, neu, neg):
-    n = pos + neu + neg
-    return {"agent": "sentiment", "ticker": ticker, "articles": n, "classified": n > 0, "status": "ok",
-            "sentiment_breakdown": {"positive": pos, "neutral": neu, "negative": neg},
+def _headlines(tones):
+    """One listed headline per counted article (same set everywhere), the first three from HEADLINES."""
+    out = []
+    for i, tone in enumerate(tones):
+        h = dict(HEADLINES[i]) if i < len(HEADLINES) else {
+            "title": f"Company update number {i + 1}", "source": "Business Standard",
+            "date": "20 Nov 2026", "url": f"https://example.com/{i}"}
+        out.append({**h, "tone": tone})
+    return out
+
+
+def _sent(ticker, pos, neu, neg, unclassified=0):
+    m = pos + neu + neg
+    n = m + unclassified
+    tones = ["positive"] * pos + ["neutral"] * neu + ["negative"] * neg + [None] * unclassified
+    return {"agent": "sentiment", "ticker": ticker, "articles": n, "classified": m > 0, "classified_count": m,
+            "status": "ok", "sentiment_breakdown": {"positive": pos, "neutral": neu, "negative": neg},
             "summary": "Recent news covers a stake sale and quarterly results." if n else None,
-            "headlines": HEADLINES if n else [], "fetched_on": "29 November 2026", "source": "public news",
+            "headlines": _headlines(tones), "fetched_on": "29 November 2026", "source": "public news",
             "window_days": 30}
 
 
@@ -213,7 +226,8 @@ class FakeLLM:
             return SimpleNamespace(content=json.dumps({"lines": out}))
         if "NEWS TONE" in tpl:
             text = RULE_BREAKING_TEXT if self.mode == "rule_breaker" else "News covers results."
-            return SimpleNamespace(content=json.dumps({"positive": 1, "neutral": 1, "negative": 1, "summary": text}))
+            tones = (["positive", "neutral", "negative"] * 10)[:max(int(input_vars.get("n", 3)) - 1, 0)]
+            return SimpleNamespace(content=json.dumps({"tones": tones + ["unclear"], "summary": text}))
         text = RULE_BREAKING_TEXT if self.mode == "rule_breaker" else "The data shows revenue growth and moderate debt."
         return SimpleNamespace(content=json.dumps({"summary": text}))
 

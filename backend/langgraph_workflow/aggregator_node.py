@@ -13,7 +13,7 @@ import json
 
 from langchain_core.prompts import PromptTemplate
 
-from backend.langgraph_workflow.comparison import build_multi_stock_report, company_name, short, num
+from backend.langgraph_workflow.comparison import build_multi_stock_report, company_name, short, num, to_bullet_lines
 from backend.langgraph_workflow.tip_check import TOTAL_CHECKS, describe_claims, tip_questions
 from config import thresholds as T
 from utils import data_quality as dq
@@ -87,7 +87,7 @@ def build_facts(ticker: str, raw: dict) -> list:
                        "Average closing price of the last 50 trading days (about 2.5 months). Shows the recent trend.",
                        "yfinance", pdate))
     facts.append(_fact("200-day average price", _money(ind.get("sma_200"), ticker),
-                       "Average closing price of the last 200 trading days (about 10 months). Shows the long-term trend.",
+                       "Average closing price of the last 200 trading days (about 10 months).",
                        "yfinance", pdate))
 
     rsi = num(ind.get("rsi"))
@@ -150,18 +150,16 @@ def build_facts(ticker: str, raw: dict) -> list:
                        "yfinance", m.get("as_of") or pdate))
 
     # News (public news, last 30 days only)
-    n = s.get("articles", 0) or 0
-    b = s.get("sentiment_breakdown") or {}
+    n, m, b = news_numbers(s)
     if s.get("status") != "ok":
         news_val = NOT_AVAILABLE
     elif not n:
         news_val = f"No news found in the last {T.NEWS_WINDOW_DAYS} days"
-    elif s.get("classified"):
-        counted = b.get("positive", 0) + b.get("neutral", 0) + b.get("negative", 0)
-        news_val = (f"{n} articles: {b.get('positive', 0)} positive, {b.get('neutral', 0)} neutral, {b.get('negative', 0)} negative"
-                    + (f" ({counted} of {n} classified by the AI model)" if counted != n else ""))
+    elif m:
+        news_val = (f"{news_count_label(s)}: {b.get('positive', 0)} positive, {b.get('neutral', 0)} neutral, "
+                    f"{b.get('negative', 0)} negative")
     else:
-        news_val = f"{n} articles found; tone could not be classified (AI model unavailable)"
+        news_val = f"{news_count_label(s)}; tone could not be classified (AI model unavailable)"
     if n and s.get("article_dates"):
         news_val += f" (articles dated {s['article_dates']})"
     facts.append(_fact(f"News in the last {T.NEWS_WINDOW_DAYS} days", news_val,
@@ -169,19 +167,43 @@ def build_facts(ticker: str, raw: dict) -> list:
                        "It describes the news, not the stock.",
                        "public news", s.get("fetched_on")))
 
-    # Data quality: label the price source, hide prices that failed the NSE cross-check
+    # Data quality: label each price fact's source, hide prices that failed the NSE cross-check.
+    # Only the last closing price itself was compared with NSE, and only when that exact date was checked.
     q = t.get("data_quality") or {}
     cross = q.get("cross_check") or {}
-    psrc = "yfinance"
-    # Only claim an NSE match when the exact date of the price shown was cross-checked
+    close_src = SRC_YF
     if cross.get("checked") and cross.get("match") and price_date_checked(q):
-        psrc = f"yfinance, matches NSE official close within {T.PRICE_MISMATCH_PCT}%"
+        close_src = f"yfinance, {NSE_MATCH_LABEL} within {T.PRICE_MISMATCH_PCT}%"
     for fact in facts:
         if fact["label"] in PRICE_FACTS:
-            fact["source"] = psrc
+            fact["source"] = (close_src if fact["label"] == "Last closing price"
+                              else SRC_YF_VOLUME if fact["label"] == "Trading volume" else SRC_COMPUTED)
             if t.get("status") == "mismatch":
                 fact["value"] = dq.MISMATCH_MSG
     return facts
+
+
+SRC_YF = "yfinance"
+SRC_COMPUTED = "computed from yfinance prices"
+SRC_YF_VOLUME = "yfinance volume"
+NSE_MATCH_LABEL = "matches NSE official close"
+
+
+# ── news counts: one set of articles, one number everywhere ─────────────────
+def news_numbers(s: dict) -> tuple:
+    """(articles, classified, breakdown) for the same set of articles that is listed on screen."""
+    s = s or {}
+    n = s.get("articles", 0) or 0
+    b = s.get("sentiment_breakdown") or {}
+    m = sum(b.get(k, 0) or 0 for k in ("positive", "neutral", "negative")) if s.get("classified") else 0
+    return n, min(m, n), b
+
+
+def news_count_label(s: dict) -> str:
+    """'8 articles', or '8 articles (6 classified)' when the AI model could not classify them all."""
+    n, m, _ = news_numbers(s)
+    label = f"{n} article{'' if n == 1 else 's'}"
+    return label + (f" ({m} classified)" if n and m < n else "")
 
 
 def price_date_checked(q: dict) -> bool:
@@ -271,31 +293,32 @@ def build_signals(raw: dict) -> list:
     if pe is not None:
         add("Valuation", f"P/E is {pe:.1f}. Whether that is high or low depends on the sector, so compare it with similar companies.", 0, "valuation")
 
+    # Price trend: state the fact only (where the price is vs its averages), never what "the trend has been"
     price, s200, s50 = num(ind.get("current_price")), num(ind.get("sma_200")), num(ind.get("sma_50"))
+    tk = (raw.get("t") or {}).get("ticker") or ".NS"
     if price and s200:
-        if price > s200:
-            add("Price trend", "Price is above its 200-day average: the long-term trend has been upward.", 1, "price", "above its 200-day average")
-        else:
-            add("Price trend", "Price is below its 200-day average: the long-term trend has been downward.", -1, "price", "below its 200-day average")
+        where = "above" if price > s200 else "below"
+        add("Price trend", f"Price is {where} its 200-day average ({_money(s200, tk)}).",
+            1 if price > s200 else -1, "price", f"{where} its 200-day average")
     if price and s50:
-        add("Price trend", f"Price is {'above' if price > s50 else 'below'} its 50-day average: recent weeks have been "
-                           f"{'stronger' if price > s50 else 'weaker'} than the last 2.5 months on average.",
+        add("Price trend", f"Price is {'above' if price > s50 else 'below'} its 50-day average ({_money(s50, tk)}).",
             1 if price > s50 else -1, "short_trend")
     rsi = num(ind.get("rsi"))
     if rsi is not None and (rsi > 70 or rsi < 30):
         add("Price trend", f"RSI is {rsi:.0f}: the price has moved {'up' if rsi > 70 else 'down'} quickly in the last 14 days.", 0, "rsi")
 
-    n = s.get("articles", 0) or 0
-    b = s.get("sentiment_breakdown") or {}
-    if n and s.get("classified"):
+    n, classified, b = news_numbers(s)
+    if n and classified:
         pos, neg = b.get("positive", 0), b.get("negative", 0)
-        total = max(pos + neg + b.get("neutral", 0), 1)
-        if pos > neg and pos / total >= 0.5:
-            add("News", f"Recent news tone was mostly positive ({pos} of {total} headlines).", 1, "news", "mostly positive news")
-        elif neg > pos and neg / total >= 0.5:
-            add("News", f"Recent news tone was mostly negative ({neg} of {total} headlines).", -1, "news", "mostly negative news")
+        label = news_count_label(s)
+        if pos > neg and pos / classified >= 0.5:
+            add("News", f"Recent news tone was mostly positive: {pos} positive of {label}.", 1, "news", "mostly positive news")
+        elif neg > pos and neg / classified >= 0.5:
+            add("News", f"Recent news tone was mostly negative: {neg} negative of {label}.", -1, "news", "mostly negative news")
         else:
-            add("News", f"Recent news tone was mixed or neutral ({pos} positive, {neg} negative of {total}).", 0, "news")
+            add("News", f"Recent news tone was mixed or neutral: {pos} positive, {neg} negative of {label}.", 0, "news")
+    elif n:
+        add("News", f"{news_count_label(s)} found; tone could not be classified (AI model unavailable).", 0, "news")
     elif not n and s.get("status") == "ok":
         add("News", f"No news found in the last {T.NEWS_WINDOW_DAYS} days.", 0, "news")
 
@@ -330,10 +353,32 @@ def find_disagreements(signals: list) -> list:
     if fund and news and fund != news and len(lines) < 2:
         lines.append(f"The business numbers {lean[fund]} ({fund_ev}), but recent news has been {tone[news]}.")
     if price and short_t and price != short_t and len(lines) < 2:
-        lines.append("The long-term and short-term price trends differ: the price is "
-                     f"{'above' if price > 0 else 'below'} its 200-day average but "
+        lines.append(f"Price is {'above' if price > 0 else 'below'} its 200-day average but "
                      f"{'above' if short_t > 0 else 'below'} its 50-day average.")
     return lines[:2]
+
+
+def trend_conflicts(raw: dict) -> list:
+    """Price position vs the 12-month move: [{"rule", "text"}]. Facts only, no view on what comes next."""
+    t = raw.get("t") or {}
+    if t.get("status") == "mismatch":          # prices hidden: say nothing built on them
+        return []
+    ind = t.get("indicators") or {}
+    price, s200 = num(ind.get("current_price")), num(ind.get("sma_200"))
+    ch, rsi = num(ind.get("change_1y_pct")), num(ind.get("rsi"))
+    lim = T.CONFLICT_12M_CHANGE_PCT
+    out = []
+    if price and s200 and ch is not None:
+        if price > s200 and ch < -lim:
+            out.append({"rule": "above_200d_but_down_12m",
+                        "text": f"Price is above its 200-day average, but it is down {abs(ch):.1f}% over 12 months."})
+        elif price < s200 and ch > lim:
+            out.append({"rule": "below_200d_but_up_12m",
+                        "text": f"Price is below its 200-day average, but it is up {ch:.1f}% over 12 months."})
+    if rsi is not None and rsi > 70 and ch is not None and ch < -lim:
+        out.append({"rule": "rsi_high_but_down_12m",
+                    "text": f"RSI is {rsi:.0f} (above 70), but the price is down {abs(ch):.1f}% over 12 months."})
+    return out
 
 
 TIP_QUESTION = "Who shared this tip with you, and could they gain if you act on it?"
@@ -379,7 +424,7 @@ def build_stock_report(agg: dict, supervision: dict = None) -> dict:
     if supervision is not None:
         disagreements = [x["text"] for x in supervision.get("conflicts", [])]
     else:
-        disagreements = find_disagreements(signals)
+        disagreements = find_disagreements(signals) + [x["text"] for x in trend_conflicts(raw)]
     return {
         "ticker": ticker,
         "universe": "nifty100",
@@ -398,6 +443,7 @@ def build_stock_report(agg: dict, supervision: dict = None) -> dict:
         "questions": build_questions(raw, disagreements),
         "news_summary": s.get("summary"),          # LLM-written, already scrubbed in sentiment_model
         "headlines": s.get("headlines") or [],     # quoted source text, shown verbatim
+        "news_count": news_count_label(s),
         "missing": f.get("missing_metrics") or [],
     }
 
@@ -426,6 +472,7 @@ def build_outside_report(ticker: str, checks: dict, s: dict, supervision: dict =
                        "financials": "data not available - outside Nifty 100",
                        "news": s.get("fetched_on") or "date not reported"},
         "headlines": s.get("headlines") or [],
+        "news_count": news_count_label(s),
         "news_summary": s.get("summary"),
     }
 
@@ -482,12 +529,14 @@ def _llm_view(report: dict) -> dict:
 
 def llm_stock_summary(report: dict):
     template = """### NEUTRAL STOCK SUMMARY
-You help a beginner investor in India understand a stock's data. Write a plain-language summary
-(3-4 short sentences) of what the data below shows, including where the signals disagree.
+You help a beginner investor in India understand a stock's data. State what the data below shows,
+including where the signals disagree.
+Write AT MOST 3 bullet points. Each bullet is ONE short factual line (under 20 words) taken from the data.
+No paragraph, no introduction, no conclusion.
 
 {rules}
 
-Return STRICT JSON only, no preamble: {{"summary": "<text>"}}
+Return STRICT JSON only, no preamble: {{"bullets": ["<fact 1>", "<fact 2>", "<fact 3>"]}}
 
 Data:
 {data}
@@ -496,8 +545,7 @@ Data:
     try:
         resp = invoke_with_failover(prompt, {"rules": LLM_RULES, "data": json.dumps(_llm_view(report), ensure_ascii=False)},
                                     temperature=0.2)
-        text = extract_json(resp.content).get("summary")
-        return scrub_llm_text(text.strip() if isinstance(text, str) else None, context=f"stock_summary:{report['ticker']}")
+        return scrub_llm_text(to_bullet_lines(extract_json(resp.content)), context=f"stock_summary:{report['ticker']}")
     except Exception as e:
         logger.error(f"LLM summary failed: {e}. Showing rule-based sections only.")
         return None

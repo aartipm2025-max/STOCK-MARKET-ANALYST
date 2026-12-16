@@ -86,6 +86,8 @@ header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecor
 .row-text { color: #0F172A; font-size: 0.93rem; margin-top: 0.2rem; }
 .row-explain { color: #475569; font-size: 0.84rem; margin-top: 0.2rem; }
 .row-meta { color: #94A3B8; font-size: 0.78rem; margin-top: 0.15rem; }
+.sig-list { margin: 0.25rem 0 0 0; padding-left: 1.1rem; color: #0F172A; font-size: 0.93rem; }
+.sig-list li { margin: 0.15rem 0; }
 
 /* Check rows: colour = status only */
 .chk { padding: 0.75rem 0.85rem; border: 1px solid #E2E8F0; border-radius: 6px; margin-bottom: 0.5rem; background: #FFFFFF; }

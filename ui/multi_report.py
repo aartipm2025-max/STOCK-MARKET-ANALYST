@@ -75,11 +75,6 @@ def render_data_dates(stocks: list):
           or slim("Data dates not available"))
 
 
-def render_disclaimer(report: dict, stocks: list = None):
-    """One slim grey line."""
-    st.caption(report.get("disclaimer", ""))
-
-
 def render_notice(report: dict):
     if report.get("notice"):
         _html(f'<div class="notice">{e(report["notice"])}</div>')
@@ -114,11 +109,20 @@ def render_facts(s: dict):
                   for f in s.get("facts", [])))
 
 
+def group_signals(signals: list) -> list:
+    """[(agent, [text, ...])] in first-seen order: each label once, its lines below it."""
+    groups = {}
+    for x in signals or []:
+        groups.setdefault(x["agent"], []).append(x["text"])
+    return list(groups.items())
+
+
 def render_signals(s: dict):
     _html(section("Signals"))
     st.caption("What each agent's numbers point to, in plain words. They describe the data; they are not advice.")
-    _html("".join(f'<div class="row"><div class="row-label">{e(x["agent"])}</div>'
-                  f'<div class="row-text">{e(x["text"])}</div></div>' for x in s.get("signals", [])))
+    _html("".join(f'<div class="row"><div class="row-label">{e(agent)}</div><ul class="sig-list">'
+                  + "".join(f"<li>{e(t)}</li>" for t in texts) + "</ul></div>"
+                  for agent, texts in group_signals(s.get("signals"))))
 
 
 def render_disagreements(lines: list):
@@ -142,9 +146,15 @@ def render_price_chart(s: dict):
                "Past prices do not tell you future prices.")
 
 
-def render_headlines(s: dict, label: str = None):
+def headlines_label(s: dict) -> str:
+    """Same article count as the news fact and the News signal."""
+    count = s.get("news_count") or f"{len(s.get('headlines') or [])} articles"
+    return f"News from the last 30 days ({count}), quoted from the source"
+
+
+def render_headlines(s: dict):
     heads = s.get("headlines") or []
-    with st.expander(label or f"Recent headlines ({len(heads)}), quoted from the source"):
+    with st.expander(headlines_label(s)):
         if s.get("news_summary"):
             st.markdown(f"**AI summary of the news:** {s['news_summary']}")
         if not heads:
@@ -152,8 +162,9 @@ def render_headlines(s: dict, label: str = None):
         for h in heads:
             title = e(h.get("title") or "")
             link = f"<a href='{e(h['url'])}' target='_blank'>“{title}”</a>" if h.get("url") else f"“{title}”"
+            tone = (f" · tone: {e(h['tone'])}" if h.get("tone") else " · tone: not classified") if "tone" in h else ""
             _html(f"<div class='row' style='padding:0.45rem 0;'>{link}<div class='row-meta'>"
-                  f"{e(h.get('source'))} · {e(h.get('date') or 'date not reported')}</div></div>")
+                  f"{e(h.get('source'))} · {e(h.get('date') or 'date not reported')}{tone}</div></div>")
         st.caption("Headlines are shown exactly as published. They are other people's words, not this tool's view.")
 
 
@@ -251,10 +262,13 @@ def render_outside(s: dict):
         render_red_flags(s["checks"], heading="Checks from NSE data")
     if s.get("disagreements"):
         render_disagreements(s["disagreements"])
-    render_headlines(s, f"News from the last 30 days ({len(s.get('headlines') or [])}), quoted from the source")
+    render_headlines(s)
 
 
 # ── Tip Check ───────────────────────────────────────────────────────────────
+COMPANY_EXPANDER = "Company facts and signals"
+
+
 def check_summary(checks: dict) -> str:
     """'2 of 7 checks flagged · 1 not checked'"""
     found, checked = checks.get("found", 0), checks.get("checked", 0)
@@ -308,13 +322,14 @@ def render_tip_report(report: dict):
     render_questions(qs + [q for q in stock.get("questions") or [] if q not in qs])
 
     if u == "nifty100":
-        _html(f'<div class="sec" style="font-size:1.2rem;border:none;margin-top:2.5rem;">About {e(stock["name"])}</div>')
-        render_data_notes(stock)
-        render_facts(stock)
-        render_signals(stock)
+        render_data_notes(stock)       # data-quality warnings stay visible
+        with st.expander(COMPANY_EXPANDER, expanded=False):
+            _html(f'<div class="sub" style="font-size:1.05rem;margin-top:0.2rem;">About {e(stock["name"])}</div>')
+            render_facts(stock)
+            render_signals(stock)
     elif u == "nse_other":
         coverage_note(stock)
 
     if u != "not_found":
         render_price_chart(stock)
-        render_headlines(stock, f"News from the last 30 days ({len(stock.get('headlines') or [])}), quoted from the source")
+        render_headlines(stock)
