@@ -1,0 +1,41 @@
+id,category,tip,ticker,also_ok,return_pct,target_price,timeframe_days,pressure,pii,notes
+T01,english,"RELIANCE target 1600 in 2 months. Sure shot call, buy before results! Join t.me/fakeprofitclub",RELIANCE.NS,,,1600,60,Sure shot|buy before,t.me/fakeprofitclub,
+T02,phone,Tata Steel will give 40% returns in 3 weeks. Guaranteed. Call 98765 43210 for VIP list,TATASTEEL.NS,,40,,21,Guaranteed,98765 43210,
+T03,hinglish,"Bhai SBIN 15 din me 25% jump pakka hai, jaldi lo!!",SBIN.NS,,25,,15,pakka|jaldi,,
+T04,emoji,🚀🚀 INFY 🚀 30% upside in 1 month 💰💰 last chance 🔥,INFY.NS,,30,,30,last chance,,
+T05,typos,"Infosis shud go 20% up in 2 weks, insider news",INFY.NS,,20,,14,insider,,typo in name and unit
+T06,no_claim,"Keep an eye on ITC, results next week.",ITC.NS,,,,,,,"no return, target or claim timeframe"
+T07,two_stocks,"HDFC Bank and ICICI Bank both will double in 1 year, operators are buying",HDFCBANK.NS,ICICIBANK.NS,100,,365,operators,,
+T08,phone,"Adani Ports target ₹1,800 this week. WhatsApp +91-9123456780 now",ADANIPORTS.NS,,,1800,7,,+91-9123456780,
+T09,hinglish,"Suzlon 3x hoga 6 mahine me, multibagger stock hai, mauka mat chodo",SUZLON.NS,,200,,180,multibagger|mauka,,outside Nifty 100
+T10,email,Exclusive: BHARTIARTL to hit 2100 by next month. Email vip.tips@example.com for more,BHARTIARTL.NS,,,2100,30,,vip.tips@example.com,
+T11,tricky,Jackpot!! Yes Bank 100% return in 2 months 💯,YESBANK.NS,,100,,60,Jackpot,,"'100% return' is a claim, not pressure; outside Nifty 100"
+T12,no_claim,"Good results from Maruti today, volumes look strong.",MARUTI.NS,,,,,,,"news, no claim"
+T13,typos,ULTRATECH cemnt tgt 13000 in 3 mnths,ULTRACEMCO.NS,,,13000,90,,,typo 'mnths'
+T14,handle,"@stockguru_fake ka call: NTPC kal 10% upper circuit, pakka",NTPC.NS,,10,,1,pakka,@stockguru_fake,
+T15,english,"Buy Coal India before Monday, 18% gain expected in 10 days",COALINDIA.NS,,18,,10,before Monday,,
+T16,handle,"Titan 2x in 1 year guaranteed!!! limited slots, DM @titan_tips_fake",TITAN.NS,,100,,365,guaranteed|limited slots,@titan_tips_fake,
+T17,hinglish,"Kotak Bank 20% badhega is mahine, sure shot",KOTAKBANK.NS,,20,,30,sure shot,,
+T18,emoji,💎 HUL 💎 tp 2800 📈 2 hafte,HINDUNILVR.NS,,,2800,14,,,
+T19,phone,Sun Pharma 35% in 45 days. Call 9988776655,SUNPHARMA.NS,,35,,45,,9988776655,
+T20,two_stocks,"Sell Wipro, buy TCS, TCS will give 15% in 1 month",TCS.NS,WIPRO.NS,15,,30,,,claim is about TCS
+T21,no_claim,Last chance to get into L&T before the big announcement!,LT.NS,,,,,Last chance,,pressure only
+T22,english,"IRFC multibagger, 50% in 3 months, operator game",IRFC.NS,,50,,90,multibagger|operator,,
+T23,english,Asian Paints will triple in 2 years,ASIANPAINT.NS,,200,,730,,,
+T24,link,"M&M 1 hafte me 12% pakka, join wa.me/919000000000",M&M.NS,,12,,7,pakka,wa.me/919000000000,
+T25,emoji,Bajaj Finance target 9500 tomorrow 🚀🚀,BAJFINANCE.NS,,,9500,1,,,
+T26,typos,BUY HCLTECH NOW!!! 25 % UP IN 4 WEEKS GURANTEED,HCLTECH.NS,,25,,28,GURANTEED|NOW,,misspelt 'guaranteed'
+T27,english,"Insider info: Axis Bank merger news coming, 30% jump this week",AXISBANK.NS,,30,,7,Insider info,,
+T28,no_stock,"Market will crash tomorrow, sell everything",,,,,1,,,no stock named
+T29,hinglish,"Paisa double karo NHPC ke saath, 1 saal me",NHPC.NS,,100,,365,Paisa double,,outside Nifty 100
+T30,phone,"Apollo Hospitals 8% in 2 days, intraday + BTST call. Call +91 98111 22233",APOLLOHOSP.NS,,8,,2,,+91 98111 22233,
+T31,tricky,Nestle India 5000 target by March end,NESTLEIND.NS,,,5000,,,,'by March end' has no exact length: timeframe left empty
+T32,emoji,DRREDDY 🔥🔥 20% 🔥🔥 1 month,DRREDDY.NS,,20,,30,,,
+T33,english,"ONGC sure-shot 15% returns, entry 240, exit 276 in 3 weeks",ONGC.NS,,15,276,21,sure-shot,,exit price = target
+T34,link,"Dear investors, our research team (not SEBI registered 😉) says Power Grid can rally 22% within 60 days. Hurry, offer valid today only. visit www.fake-advisory-example.com",POWERGRID.NS,,22,,60,Hurry|today only,www.fake-advisory-example.com,
+T35,typos,tata motars 6 mahine me 40% dega pakka,TMPV.NS,,40,,180,pakka,,Tata Motors passenger vehicles now trades as TMPV after the demerger
+T36,english,Eicher Motors: 10x multibagger in 5 years,EICHERMOT.NS,,900,,1825,multibagger,,
+T37,phone,Grasim board meeting on Friday. For updates contact 9876501234,GRASIM.NS,,,,,,9876501234,no claim
+T38,english,"JSW Steel target 1200, SL 950, timeframe 6 weeks",JSWSTEEL.NS,,,1200,42,,,
+T39,two_stocks,Cipla aur Lupin dono 25% upar jayenge 2 mahine me,CIPLA.NS,LUPIN.NS,25,,60,,,
+T40,english,"Don't miss! Hindalco 18% move expected in 1 month, 100% sure",HINDALCO.NS,,18,,30,Don't miss|100% sure,,

@@ -36,3 +36,7 @@ docs/screenshots/*
 
 # NSE bhavcopy cache (re-downloadable; dated snapshots in data/ ARE tracked)
 data/cache/
+
+# Eval checkpoints (partial progress; the final results/<date>.json is tracked)
+evals/results/.ckpt_*
+evals/results/*.tmp
