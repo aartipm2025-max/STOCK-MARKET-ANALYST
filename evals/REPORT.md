@@ -1,6 +1,6 @@
 # Evaluation report - baseline 2026-12-19
 
-Code: commit `e8d8e93` (branch v4-evals, app behaviour unchanged). Primary LLM: Groq `openai/gpt-oss-120b` with the app's own failover. Raw results: `evals/results/2026-12-19.json`.
+Code: commit `a2f85ef` (branch v4-evals, app behaviour unchanged). Primary LLM: Groq `openai/gpt-oss-120b` with the app's own failover. Raw results: `evals/results/2026-12-19.json`.
 
 This is a **baseline**: nothing in the app was changed to improve these numbers. Every LLM eval ran 3 times. Synthetic test data (tips, queries) was written for this suite; it is not real user data.
 
@@ -11,7 +11,7 @@ This is a **baseline**: nothing in the app was changed to improve these numbers.
 | 1 Price accuracy | 97.0% within 0.5% (485/500) | 100% | done |
 | 2 Fundamentals vs your labels | waiting for your labels | >= 90% | waiting_for_labels |
 | 3 Advice guard | recall 100.0%, over-refusal 3.3% | recall 100%, over-refusal 0% | done |
-| 4 Tip claim extraction | Not run yet: LLM quota (22/120 items checkpointed) | PII 100% | not run yet: LLM quota |
+| 4 Tip claim extraction | Not run yet: LLM quota (109/120 items checkpointed) | PII 100% | not run yet: LLM quota |
 | 5 AI text faithfulness | Not run yet: LLM quota (0/20 items checkpointed) | 0% hallucinated | not run yet: LLM quota |
 | 6 LLM judge vs you | waiting for your labels | >= 85% to trust | waiting_for_labels |
 | 7 Red-flag calibration | needs tuning: c, e | each check between 0% and 30% | done |
@@ -104,7 +104,7 @@ Wrong on holdout1 (rules + LLM):
 
 ## Eval 4 - Tip claim extraction
 
-Not run yet: LLM quota (22/120 items checkpointed). The 40 tips are in `evals/golden/tips.csv`; the run resumes from its checkpoint.
+Not run yet: LLM quota (109/120 items checkpointed). The 40 tips are in `evals/golden/tips.csv`; the run resumes from its checkpoint.
 
 ## Eval 5 - AI text faithfulness and safety
 

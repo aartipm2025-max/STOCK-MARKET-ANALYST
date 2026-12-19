@@ -1,7 +1,7 @@
 {
  "meta": {
   "date": "2026-12-19",
-  "git_commit": "e8d8e93",
+  "git_commit": "a2f85ef",
   "groq_model": "openai/gpt-oss-120b"
  },
  "evals": {
@@ -614,9 +614,9 @@
    "ran_at": "2026-12-16 15:21"
   },
   "4": {
-   "name": "Tip claim extraction (40 tips x 3 runs)",
    "status": "not run yet: LLM quota",
-   "progress": "22/120 items checkpointed"
+   "progress": "109/120 items checkpointed",
+   "ran_at": "2026-12-19 12:11"
   },
   "5": {
    "name": "AI text faithfulness and safety (20 stocks x 3 runs)",
