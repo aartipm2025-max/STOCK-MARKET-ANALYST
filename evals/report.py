@@ -51,7 +51,12 @@ def findings(ev: dict) -> list:
                    f"{st['main']['rules_only']['recall_pct']}% recall on the main set but only "
                    f"{_v(st['holdout1']['rules_only']['recall_pct'])} and {_v(h2['rules_only']['recall_pct'])} on the two "
                    "held-out sets: rules alone do not generalise. A small-LLM intent check (gpt-oss-20b) now runs "
-                   "behind the rules; measured so far on: " + (", ".join(llm_done) or "none") +
+                   "behind the rules; " + (
+                       "with it, recall / over-refusal is " + "; ".join(
+                           f"{k} {v['rules_plus_llm_majority']['recall_pct']}% / "
+                           f"{v['rules_plus_llm_majority']['over_refusal_pct']}%" for k, v in llm_done.items())
+                       if len(llm_done) == len(st) else
+                       "measured so far on: " + (", ".join(llm_done) or "none")) +
                    ". Its Groq free tier is also 100 requests/day (used up on 16 Dec), so in the live app it covers "
                    "only the first ~100 non-refused queries a day, then the guard falls back to rules only.")
     e7 = ev.get("7") or {}
