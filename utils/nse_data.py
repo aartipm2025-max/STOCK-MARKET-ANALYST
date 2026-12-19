@@ -283,6 +283,24 @@ def symbol_history(ticker: str, today: date = None):
     return h, days
 
 
+def nse_bar_on(ticker: str, d: date):
+    """Official NSE close and volume for a stock on a date: {"close", "volume"}, or None."""
+    if not os.path.exists(_cache_path(d)):
+        if not fetch_bhavcopy(d):
+            return None
+    try:
+        df = pd.read_csv(_cache_path(d), dtype={"symbol": str, "series": str})
+        row = df[df["symbol"] == symbol_of(ticker)]
+        if row.empty:
+            return None
+        eq = row[row["series"] == "EQ"] if "series" in row else row
+        r = (eq if not eq.empty else row).iloc[0]
+        close = float(r["close"])
+        return {"close": close, "volume": float(r["volume"]) if "volume" in r and pd.notna(r["volume"]) else None}             if close > 0 else None
+    except Exception:
+        return None
+
+
 def nse_close_on(ticker: str, d: date):
     """Official NSE close for a stock on a date, or None."""
     if not os.path.exists(_cache_path(d)):

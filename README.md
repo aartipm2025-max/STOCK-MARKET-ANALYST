@@ -56,7 +56,7 @@ Thresholds are **starting defaults, to be tuned with evals**. They are not valid
 | a. Price spike | rise over 21 trading days above 25% | NSE bhavcopy (yfinance fallback, Nifty 100 only) |
 | b. Volume spike | 5-day average volume at least 3x the 3-month (63-day) average | NSE bhavcopy (yfinance fallback, Nifty 100 only) |
 | c. Spike with no recent news | (a) or (b) found and no news in the last 30 days | NSE bhavcopy + public news (DuckDuckGo) |
-| d. Micro-cap or thinly traded | market cap under ₹1,000 crore OR 20-day average traded value under ₹1 crore | yfinance (market cap, Nifty 100 only) + NSE bhavcopy (traded value) |
+| d. Micro-cap or thinly traded | market cap under ₹1,000 crore OR 20-day average traded value under ₹5 lakh | yfinance (market cap, Nifty 100 only) + NSE bhavcopy (traded value) |
 | e. Exchange surveillance or SME | on the NSE ASM or GSM list, or SME-listed | NSE ASM / GSM / SME list files in `data/` |
 | f. Claim vs 5-year history | claimed return above the stock's biggest rise over the same length of time in the last 5 years | yfinance (5-year prices), Nifty 100 only |
 | g. Pressure language | at least 1 urgency or certainty phrase | the tip text |

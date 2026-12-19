@@ -149,7 +149,10 @@ def _flag(code, name, explain, threshold=None):
 
 
 def _crore(v):
-    return f"₹{v / 1e7:,.0f} crore" if v >= 1e9 else f"₹{v / 1e7:,.2f} crore"
+    """Rupees in crore (large) or lakh (under Rs 1 crore): Rs 5,00,000 -> '₹5.00 lakh'."""
+    if v >= 1e9:
+        return f"₹{v / 1e7:,.0f} crore"
+    return f"₹{v / 1e7:,.2f} crore" if v >= 1e7 else f"₹{v / 1e5:,.2f} lakh"
 
 
 def _shares(v):

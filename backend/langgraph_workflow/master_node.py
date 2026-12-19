@@ -4,7 +4,8 @@ import json
 from langchain_core.prompts import PromptTemplate
 from utils.logger import get_logger
 from utils.llm_utils import invoke_with_failover, extract_json
-from utils.compliance import check_advice, strip_advice_words
+from utils.compliance import strip_advice_words
+from utils.advice_intent import guard as advice_guard
 from utils.privacy import redact_pii
 from utils import nse_data
 from backend.langgraph_workflow.tip_check import extract_claims
@@ -178,7 +179,8 @@ def master_node_func(state: dict) -> dict:
 
     # Advice guard runs BEFORE any LLM call. Advice queries are refused politely and
     # only the stock names (advice wording stripped) go on to ticker resolution.
-    advice_refused, pattern = check_advice(query)
+    # Layer 1 rules, layer 2 small-LLM intent check (only if the rules did not refuse; rules only if it fails).
+    advice_refused, pattern, _ = advice_guard(query)
     if advice_refused:
         query = strip_advice_words(query)
         logger.info(f"Advice guard matched '{pattern}'; resolving tickers from: {query!r}")
