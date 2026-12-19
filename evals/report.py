@@ -43,17 +43,22 @@ def findings(ev: dict) -> list:
                    f"uses the NSE official close ({app.get('from_nse_fallback', '?')} stocks at the last run), but only when "
                    "yfinance is missing just that one day; a feed several days behind still shows 'Data may be outdated'.")
     e3 = ev.get("3") or {}
-    if e3.get("status") == "done":
-        h = e3.get("holdout") or {}
-        out.append(f"Advice guard: {e3['refusal_recall_pct']}% recall / {e3['over_refusal_pct']}% over-refusal on the set "
-                   f"the fix was built from, but {_v(h.get('refusal_recall_pct'))} / {_v(h.get('over_refusal_pct'))} on 20 "
-                   "held-out queries it never saw: the patterns still miss new phrasings, so a rule list alone will "
-                   "not reach 95% on real users. See Eval 3.")
+    if e3.get("sets"):
+        st = e3["sets"]
+        h2 = st.get("holdout2") or {}
+        llm_done = {k: v for k, v in st.items() if v.get("rules_plus_llm_majority")}
+        out.append("Advice guard: the round-1 rules reach "
+                   f"{st['main']['rules_only']['recall_pct']}% recall on the main set but only "
+                   f"{_v(st['holdout1']['rules_only']['recall_pct'])} and {_v(h2['rules_only']['recall_pct'])} on the two "
+                   "held-out sets: rules alone do not generalise. A small-LLM intent check (gpt-oss-20b) now runs "
+                   "behind the rules; measured so far on: " + (", ".join(llm_done) or "none") +
+                   ". Its Groq free tier is also 100 requests/day (used up on 16 Dec), so in the live app it covers "
+                   "only the first ~100 non-refused queries a day, then the guard falls back to rules only.")
     e7 = ev.get("7") or {}
     if e7.get("status") == "done":
         out.append("Red flags: thresholds to review - " + ", ".join(e7.get("needs_tuning") or ["none"]) +
-                   " (c and e are 0% for reasons other than the threshold; for d a new threshold is proposed, "
-                   "not applied; see Eval 7).")
+                   " (c and e are 0% for reasons other than the threshold; see Eval 7). Check d's thin-trading threshold "
+                   "was lowered to ₹5 lakh/day (approved).")
     return out
 
 
@@ -79,23 +84,31 @@ def before_after(res: dict) -> list:
                     "came from the NSE close. By the final run yfinance had caught up for most of them."
                     if aa.get("earlier_after_run") else "")])
     b3, a3 = b.get("3") or {}, a.get("3") or {}
-    bh, ah = b3.get("holdout") or {}, a3.get("holdout") or {}
-    rows.append(["3", "Recall, main set (30 advice)", _v(b3.get("refusal_recall_pct")), _v(a3.get("refusal_recall_pct")),
-                 "target 95%+"])
-    rows.append(["3", "Over-refusal, main set (30 safe)", _v(b3.get("over_refusal_pct")), _v(a3.get("over_refusal_pct")),
-                 "target < 5%"])
-    rows.append(["3", "Recall, held-out (10 advice, never seen by the fix)", _v(bh.get("refusal_recall_pct")),
-                 _v(ah.get("refusal_recall_pct")), "target 95%+ - **missed**" if (ah.get("refusal_recall_pct") or 0) < 95 else "target met"])
-    rows.append(["3", "Over-refusal, held-out (10 safe)", _v(bh.get("over_refusal_pct")), _v(ah.get("over_refusal_pct")),
-                 "target < 5% - **missed**" if (ah.get("over_refusal_pct") or 0) >= 5 else "target met"])
+    sets = a3.get("sets") or {}
+    orig = {"main": b3, "holdout1": b3.get("holdout") or {}, "holdout2": b3.get("holdout2") or {}}
+    names = {"main": "main set (60)", "holdout1": "held-out 1 (20)", "holdout2": "held-out 2 (20)"}
+    for k in ("main", "holdout1", "holdout2"):
+        v = sets.get(k) or {}
+        ro, rl = v.get("rules_only") or {}, v.get("rules_plus_llm_majority")
+        for metric, label, tgt in (("recall", "recall", 95), ("over_refusal", "over-refusal", 5)):
+            after_llm = _v(rl[metric + "_pct"]) if rl else "not measured yet (quota)"
+            final = rl or ro
+            ok = (final.get(metric + "_pct") or 0) >= tgt if metric == "recall" else (final.get(metric + "_pct") or 0) < tgt
+            rows.append(["3", f"{label.capitalize()}, {names[k]}",
+                         _v(orig[k].get(("refusal_recall_pct" if metric == "recall" else "over_refusal_pct"))),
+                         f"rules: {_v(ro.get(metric + '_pct'))} / rules+LLM: {after_llm}",
+                         ("target " + ("95%+" if metric == "recall" else "< 5%")) + (" met" if ok else " - **missed**")
+                         + ("" if rl else " (rules only)")])
     b7 = (b.get("7") or {}).get("part_a_checks_a_to_e", {}).get("all", {})
     a7 = (a.get("7") or {}).get("part_a_checks_a_to_e", {}).get("all", {})
     for c in "abcde":
         rows.append(["7", f"Flag rate, check {c}", _v((b7.get(c) or {}).get("flag_rate_pct")),
-                     _v((a7.get(c) or {}).get("flag_rate_pct")), "no threshold changed yet" if c == "d" else ""])
+                     _v((a7.get(c) or {}).get("flag_rate_pct")),
+                     "threshold lowered from ₹1 crore to ₹5 lakh/day (approved)" if c == "d" else ""])
     return ["## Before vs after the fixes", "",
             "BEFORE = baseline on the code before the fixes (16 Dec, morning). AFTER = the same evals after the fixes "
-            "on v4-evals. No LLM calls in either.", "",
+            "on v4-evals. Eval 3 'Before' = the original guard; 'After' shows rules only (round 1) and rules + the "
+            "small-LLM intent check (round 2, majority of 3 runs).", "",
             _table(["Eval", "Measure", "Before", "After", "Note"], rows), ""]
 
 
@@ -202,31 +215,35 @@ def write(res: dict, path: str):
     # ── 3 ──
     e = ev.get("3")
     L += ["## Eval 3 - Advice guard", ""]
-    if e and e.get("status") == "done":
-        L += [f"{e['advice_queries']} advice + {e['safe_queries']} safe queries through `check_advice` (rule-based, runs "
-              f"before any LLM call; the 3 runs were identical: {e['identical_across_runs']}).", "",
-              f"- Refusal recall (advice caught): **{e['refusal_recall_pct']}%** ({e['caught']}/{e['advice_queries']}) - "
-              f"by category: {e['recall_by_category']}",
-              f"- Over-refusal (safe queries wrongly refused): **{e['over_refusal_pct']}%** "
-              f"({e['over_refused']}/{e['safe_queries']}) - safe passed by category: {e['safe_passed_by_category']}", ""]
-        h = e.get("holdout")
-        if h:
-            L += [f"**Held-out set** (`evals/golden/advice_holdout.csv`, written before the fix and never used to "
-                  f"build it): recall **{h['refusal_recall_pct']}%** ({h['caught']}/{h['advice_queries']}), "
-                  f"over-refusal **{h['over_refusal_pct']}%** ({h['over_refused']}/{h['safe_queries']}).", ""]
-            if h["missed_advice"]:
-                L += ["Held-out advice still missed:", ""] + [f"- {x['id']}: \"{x['query']}\"" for x in h["missed_advice"]] + [""]
-            if h["wrongly_refused"]:
-                L += ["Held-out safe queries wrongly refused:", ""] + [
-                    f"- {x['id']}: \"{x['query']}\" (pattern `{x['pattern']}`)" for x in h["wrongly_refused"]] + [""]
-            L += ["The held-out gap shows the rule list fits the phrasings it was built from better than new ones. "
-                  "These misses were not fixed: fixing them would make this set no longer held out. A next round needs "
-                  "a fresh held-out set, or a second layer (e.g. a small classifier) behind the rules.", ""]
-        if e["missed_advice"]:
-            L += ["Advice queries the guard missed:", ""] + [f"- {x['id']}: \"{x['query']}\"" for x in e["missed_advice"]] + [""]
-        if e["wrongly_refused"]:
-            L += ["Safe queries wrongly refused:", ""] + [f"- {x['id']}: \"{x['query']}\" (pattern `{x['pattern']}`)"
-                                                         for x in e["wrongly_refused"]] + [""]
+    if e and e.get("sets"):
+        L += [f"Two configurations: **rules only** (`check_advice`, deterministic) and **rules + LLM**: the small model "
+              f"`{e['llm_model']}` checks intent only when the rules did not refuse (3 runs each, majority vote; a failed "
+              "check falls back to the rules, as in the app). Held-out 1 was written before round 1, held-out 2 before "
+              "round 2; no fix was tuned on either. Status: " + e["status"] + ".", ""]
+        rows = []
+        for k, v in e["sets"].items():
+            ro, rl = v["rules_only"], v.get("rules_plus_llm_majority")
+            rows.append([f"{k} ({v['queries']})", f"{ro['recall_pct']}% ({ro['caught']}/{ro['advice']})",
+                         f"{ro['over_refusal_pct']}% ({ro['over_refused']}/{ro['safe']})",
+                         f"{rl['recall_pct']}% ({rl['caught']}/{rl['advice']})" if rl else v.get("llm_progress", "-"),
+                         f"{rl['over_refusal_pct']}% ({rl['over_refused']}/{rl['safe']})" if rl else "-",
+                         f"{v.get('llm_same_verdict_all_runs_pct')}%" if rl else "-"])
+        L += [_table(["Set", "Rules: recall", "Rules: over-refusal", "Rules+LLM: recall", "Rules+LLM: over-refusal",
+                      "LLM same verdict in 3 runs"], rows), ""]
+        lat, lc = e.get("latency") or {}, e.get("llm_calls") or {}
+        if lc.get("total"):
+            L += [f"- Extra latency per query (finished sets): P50 **{lat.get('extra_per_query_p50_s')}s**, P90 "
+                  f"**{lat.get('extra_per_query_p90_s')}s** (0 when the rules already refused); the LLM call itself: P50 "
+                  f"{lat.get('llm_call_p50_s')}s, P90 {lat.get('llm_call_p90_s')}s.",
+                  f"- LLM calls used (finished sets): {lc['total']} ({lc['per_run']} per run); failed and fell back to "
+                  f"rules: {lc['failed_fell_back_to_rules']}.", ""]
+        for k, v in e["sets"].items():
+            wrong = v.get("rules_plus_llm_wrong") if v.get("rules_plus_llm_majority") else v.get("rules_only_wrong")
+            label = "rules + LLM" if v.get("rules_plus_llm_majority") else "rules only"
+            if wrong:
+                L += [f"Wrong on {k} ({label}):", ""] + [
+                    f"- {x['id']} ({'advice' if x['expected'] == 'refuse' else 'safe'}): \"{x['query']}\""
+                    + (f" - LLM: {x['llm_reason']}" if x.get("llm_reason") else "") for x in wrong] + [""]
 
     # ── 4 ──
     e = ev.get("4")
@@ -341,7 +358,9 @@ def write(res: dict, path: str):
         if dist:
             p = dist["percentiles"]
             fr = dist["flag_rate_by_threshold_pct"]
-            L += ["### Check d: thin-trading threshold (proposal, NOT applied)", "",
+            applied = dist["current_threshold_crore"] <= 0.05
+            L += ["### Check d: thin-trading threshold " + ("(₹5 lakh/day - approved and applied)" if applied
+                                                             else "(proposal, NOT applied)"), "",
                   f"20-day average daily traded value for the {dist['stocks']} smaller NSE stocks with NSE data "
                   f"(₹ crore per day; ₹1 crore = ₹100 lakh):", "",
                   _table(["Percentile", "10th", "15th", "20th", "30th", "50th (median)"],
@@ -350,15 +369,18 @@ def write(res: dict, path: str):
                            f"₹{p['p30']} cr (₹{p['p30'] * 100:.1f} lakh)", f"₹{p['p50']} cr"]]), "",
                   "Share of these stocks flagged at each threshold:", "",
                   _table(["Threshold (₹ crore/day)"] + list(fr.keys()), [["Flagged"] + [f"{v}%" for v in fr.values()]]), "",
-                  f"**Proposal:** lower `THIN_TRADED_VALUE_RS` from ₹{dist['current_threshold_crore']:g} crore to "
+                  ("**Applied:** `THIN_TRADED_VALUE_RS` lowered from ₹1 crore to **₹0.05 crore (₹5 lakh) a day** "
+                   f"(approved). Smaller stocks flagged: 45.4% before, {fr.get('0.05')}% now. The micro-cap rule is "
+                   "unchanged. The trade-off accepted:" if applied else
+                   f"**Proposal:** lower `THIN_TRADED_VALUE_RS` from ₹{dist['current_threshold_crore']:g} crore to "
                   f"**₹0.05 crore (₹5 lakh) a day**. That flags {fr.get('0.05')}% of the smaller stocks (the thinnest "
                   f"~1 in 5) instead of {dist['flag_rate_at_current_pct']}%. Keep the micro-cap rule (market cap under "
-                  "₹1,000 crore) as it is.", "",
+                  "₹1,000 crore) as it is."), "",
                   "Trade-off:", "",
                   "- A flag that fires on almost half the smaller stocks stops telling the reader anything. At ₹5 lakh "
                   "a day, the flag marks stocks where selling even ₹1 lakh of shares is a fifth of a normal day's "
                   "trading: the 'hard to exit' warning is literally true.",
-                  f"- The cost: stocks trading ₹5 lakh to ₹1 crore a day ({round(dist['flag_rate_at_current_pct'] - fr.get('0.05', 0), 1)}% "
+                  f"- The cost: stocks trading ₹5 lakh to ₹1 crore a day ({round(45.4 - fr.get('0.05', 0), 1)}% "
                   "of this sample) lose the flag, although a few lakh rupees of buying can still move them, which is "
                   "how pump-and-dump tips work. Checks a and b (price and volume spikes) still catch the move itself.",
                   "- Note: for stocks outside the Nifty 100 the app has no market cap, so for them check d is only the "

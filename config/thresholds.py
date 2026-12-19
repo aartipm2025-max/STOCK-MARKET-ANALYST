@@ -25,7 +25,8 @@ NEWS_MAX_ARTICLES = 8            # the same (newest) articles are counted, class
 
 # ── Red flag (d): micro-cap or thinly traded (flag if EITHER is true) ────────
 MICRO_CAP_RS = 1_000 * 1e7       # market cap under Rs 1,000 crore = "micro-cap"
-THIN_TRADED_VALUE_RS = 1 * 1e7   # average daily traded value under Rs 1 crore
+THIN_TRADED_VALUE_RS = 5 * 1e5   # average daily traded value under Rs 5 lakh (was Rs 1 crore: flagged 45% of
+                                 # smaller NSE stocks; Rs 5 lakh flags the thinnest ~19%, see evals/REPORT.md)
 TRADED_VALUE_DAYS = 20           # days averaged for traded value
 
 # ── Red flag (e): exchange surveillance ──────────────────────────────────────
@@ -40,6 +41,12 @@ HISTORY_WINDOWS = [5, 10, 21, 42, 63, 126, 252, 504]
 
 # ── Red flag (g): pressure language ──────────────────────────────────────────
 PRESSURE_MIN_PHRASES = 1
+
+# ── Advice guard, layer 2: small-LLM intent check (only when the rules did not refuse) ──
+ADVICE_LLM_CHECK = True
+ADVICE_INTENT_MODEL = "openai/gpt-oss-20b"   # smaller model, separate Groq quota from the main model
+ADVICE_INTENT_TIMEOUT_S = 8                  # never hold a query up for long; on timeout the rules' answer stands
+ADVICE_INTENT_COOLDOWN_S = 600               # after a quota / auth error, rules only for 10 minutes
 
 # ── Supervisor conflict rules ────────────────────────────────────────────────
 CONFLICT_PRICE_RISE_1M = 0.15    # "strong price rise" for the rise-vs-falling-revenue rule

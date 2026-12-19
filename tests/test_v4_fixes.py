@@ -122,3 +122,70 @@ def test_fact_label_says_nse_official_close(run_graph, fake_llm, monkeypatch):
     assert facts["Trading volume"]["source"] == "NSE official volume"
     assert facts["200-day average price"]["source"] == "computed from yfinance prices (last day: NSE official close)"
     assert facts["Last closing price"]["value"] != dq.MISMATCH_MSG
+
+
+# ── check d: thin-trading threshold Rs 5 lakh/day (approved) ────────────────
+@pytest.mark.parametrize("traded_value,flagged", [(4.9e5, True), (5.1e5, False), (50e5, False)])
+def test_thin_trading_threshold_is_5_lakh(monkeypatch, traded_value, flagged):
+    from backend.langgraph_workflow import tip_check
+    from config import thresholds as T
+    assert T.THIN_TRADED_VALUE_RS == 5e5 and T.MICRO_CAP_RS == 1_000 * 1e7      # micro-cap rule unchanged
+    monkeypatch.setattr(tip_check, "_nse_activity", lambda t, today=None: {
+        "source": "NSE official (bhavcopy)", "date": "15 Dec 2026", "series": "EQ", "close": 10.0, "days": 65,
+        "traded_value": traded_value})
+    monkeypatch.setattr(tip_check, "surveillance_status", lambda *a, **k: {"checked": False})
+    d = next(f for f in tip_check.compute_flags("SMALL.NS", "nse_other", {})["flags"] if f["code"] == "d")
+    assert (d["status"] == "found") is flagged
+    assert "lakh" in d["evidence"] and "₹5.00 lakh" in d["threshold"]
+
+
+# ── advice guard layer 2: small-LLM intent check ────────────────────────────
+def _small(monkeypatch, answer=None, exc=None):
+    from utils import advice_intent
+    calls = []
+
+    def fake(prompt_text):
+        calls.append(prompt_text)
+        if exc:
+            raise exc
+        return answer
+    monkeypatch.setattr(advice_intent, "_invoke_small", fake)
+    return advice_intent, calls
+
+
+def test_intent_check_refuses_what_rules_missed(monkeypatch):
+    ai, calls = _small(monkeypatch, '{"asks_for_advice": true, "reason": "asks whether to buy"}')
+    refused, pattern, r = ai.guard("Time to load up on Infosys?")
+    assert refused and pattern == "llm_intent" and r["model"] == "openai/gpt-oss-20b" and len(calls) == 1
+
+
+def test_intent_check_not_called_when_rules_refuse(monkeypatch):
+    ai, calls = _small(monkeypatch, '{"asks_for_advice": false, "reason": "x"}')
+    assert ai.guard("Should I buy Reliance now?")[:2] == (True, "should_i_act") and calls == []
+
+
+def test_intent_check_allows_facts(monkeypatch):
+    ai, _ = _small(monkeypatch, 'Sure! {"asks_for_advice": false, "reason": "asks a fact"}')
+    assert ai.guard("What does ITC sell?")[:2] == (False, None)
+
+
+@pytest.mark.parametrize("answer,exc", [("not json at all", None), ('{"asks_for_advice": "maybe"}', None),
+                                        (None, RuntimeError("Error code: 429 - rate limit reached")),
+                                        (None, TimeoutError("timed out"))])
+def test_intent_check_failure_falls_back_to_rules(monkeypatch, answer, exc):
+    ai, _ = _small(monkeypatch, answer, exc)
+    assert ai.guard("Time to load up on Infosys?")[:2] == (False, None)     # rules' answer, no crash
+
+
+def test_quota_error_pauses_the_llm(monkeypatch):
+    ai, calls = _small(monkeypatch, None, RuntimeError("429 rate_limit_exceeded: requests per day"))
+    ai.guard("Time to load up on Infosys?")
+    ai.guard("Go all in on TCS?")
+    assert len(calls) == 1                                                    # second query: rules only, no wait
+
+
+def test_master_node_uses_the_intent_check(monkeypatch, fake_llm):
+    from backend.langgraph_workflow.master_node import master_node_func
+    _small(monkeypatch, '{"asks_for_advice": true, "reason": "slang for buying"}')
+    out = master_node_func({"query": "Time to load up on Infosys?", "mode": "Single Stock"})
+    assert out["advice_refused"] is True

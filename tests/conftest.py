@@ -147,8 +147,9 @@ def _bhav_rows(i_from_end: int):
     # SUZLON: calm, liquid
     rows.append(("SUZLON", "EQ", 50.0, 10_000_000, 5e8))
     # PUMPCO: flat at 100, then +50% over the last 21 days; volume 6x in the last 5 days; thinly traded
+    # (20-day average traded value about Rs 3 lakh, under the Rs 5 lakh threshold)
     close = 100.0 if i_from_end >= 21 else 100.0 + (21 - i_from_end) * (50.0 / 21)
-    vol = 60_000 if i_from_end < 5 else 10_000
+    vol = 6_000 if i_from_end < 5 else 1_000
     rows.append(("PUMPCO", "EQ", round(close, 2), vol, round(close * vol, 2)))
     # SMEX: SME series, flat
     rows.append(("SMEX", "SM", 20.0, 1_000, 20_000.0))
@@ -239,6 +240,9 @@ def no_real_llm(monkeypatch):
         raise RuntimeError("Real LLM call blocked in tests")
     for mod in (master_node, aggregator_node, comparison, sentiment_model, supervisor_node, tip_check):
         monkeypatch.setattr(mod, "invoke_with_failover", refuse)
+    from utils import advice_intent
+    monkeypatch.setattr(advice_intent, "_invoke_small", refuse)     # intent check -> rules only in tests
+    advice_intent._down_until[0] = 0.0
 
 
 @pytest.fixture
