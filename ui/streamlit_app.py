@@ -10,7 +10,8 @@ if ROOT not in sys.path:
     sys.path.append(ROOT)
 
 # API keys: Streamlit secrets (cloud) or environment / local .env. Never in code.
-SECRET_KEYS = ("GROQ_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "LLM_MODEL", "GROQ_MODEL")
+SECRET_KEYS = ("GROQ_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "LLM_MODEL", "GROQ_MODEL",
+               "OPENAI_MODEL", "OPENAI_BASE_URL")
 try:
     from dotenv import load_dotenv
     load_dotenv(os.path.join(ROOT, ".env"))
