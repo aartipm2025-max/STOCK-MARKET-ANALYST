@@ -218,8 +218,24 @@ START → master_node → [parallel fan-out to 5 agents] → aggregator_node →
 ```
 Primary:    Groq (openai/gpt-oss-120b by default; override with GROQ_MODEL)
 Fallback 1: Google Gemini (gemini-2.0-flash by default; override with LLM_MODEL)
-Fallback 2: OpenAI gpt-4o-mini
+Fallback 2: OpenAI (gpt-4o-mini by default; override with OPENAI_MODEL)
 ```
+
+**Any OpenAI-compatible provider:** set `OPENAI_BASE_URL` and the third slot talks to that
+server instead of OpenAI — OpenRouter, Together, Fireworks, vLLM, a local Ollama, anything
+serving `/chat/completions`. Set `OPENAI_API_KEY` to that service's key and `OPENAI_MODEL`
+to a model it hosts. Left unset or blank, the slot uses OpenAI as before.
+
+| Provider | `OPENAI_BASE_URL` | Example `OPENAI_MODEL` |
+|---|---|---|
+| OpenAI (default) | *unset* | `gpt-4o-mini` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `meta-llama/llama-3.3-70b-instruct` |
+| Together | `https://api.together.xyz/v1` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
+| Ollama (local) | `http://localhost:11434/v1` | `llama3.1` (key can be any string) |
+
+The override applies only to the openai slot; Groq and Gemini are untouched. A base URL is
+not a credential, so without `OPENAI_API_KEY` the slot still stays unused and the chain
+moves on. On Streamlit Community Cloud both vars go in **Secrets** alongside the keys.
 
 If a provider hits a rate limit or a key/billing error, the next one is tried and the failing provider is temporarily skipped. If all fail, ticker resolution falls back to rules and the report is still complete (without the optional AI summary).
 
@@ -317,6 +333,10 @@ Create a `.env` file in the project root (it is gitignored, never commit it):
 GROQ_API_KEY=your_groq_key
 GOOGLE_API_KEY=your_gemini_key
 OPENAI_API_KEY=your_openai_key
+
+# Optional: point the openai slot at any OpenAI-compatible server
+# OPENAI_BASE_URL=https://openrouter.ai/api/v1
+# OPENAI_MODEL=meta-llama/llama-3.3-70b-instruct
 ```
 Only one LLM key is needed, and the app still works with none (no AI summary, rule-based ticker resolution).
 
